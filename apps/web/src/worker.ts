@@ -2007,7 +2007,7 @@ app.post('/api/bot/pair-requests/:id/status', async (c) => {
 
   if (status === 'connected') {
     const phoneJid = readField(parsed.body, 'phone_jid');
-    if (typeof phoneJid !== 'string' || !/^[1-9]\d{7,14}@s\.whatsapp\.net$/.test(phoneJid)) {
+    if (typeof phoneJid !== 'string' || !/^[0-9]+(:[0-9]+)?@(s\.whatsapp\.net|lid)$/.test(phoneJid)) {
       return fail(c, 400, 'invalid_request', 'phone_jid tidak valid.');
     }
 

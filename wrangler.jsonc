@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "wabot-control-plane",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "6d3ea07c-f098-4a3e-bde3-99a2da574055",
       "migrations_dir": "migrations"
     }
   ],

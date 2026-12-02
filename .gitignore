@@ -16,3 +16,8 @@ Thumbs.db
 
 # Kredensial WhatsApp daemon (Baileys)
 .auth/
+apps/bot/.auth/
+
+# Bot API key lokal
+.bot-api-key
+

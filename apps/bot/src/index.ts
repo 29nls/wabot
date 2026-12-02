@@ -1,4 +1,6 @@
 import makeWASocket, { DisconnectReason, type WAMessage } from '@whiskeysockets/baileys';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
 import pino from 'pino';
 import { createBotApiClient } from './api-client';
 import { backoffDelay } from './backoff';
@@ -24,6 +26,17 @@ function quotedMessage(msg: WAMessage, jid: string): WAMessage | undefined {
 function log(message: string): void {
   // Hanya pesan operasional; tidak ada kode pairing, nomor, atau kredensial.
   console.log(`[bot] ${message}`);
+}
+
+/** JID pemilik creds bila sesi sudah terdaftar; null kalau belum ada. */
+async function registeredJid(authDir: string): Promise<string | null> {
+  try {
+    const text = await fs.readFile(path.join(authDir, 'creds.json'), 'utf8');
+    const creds = JSON.parse(text) as { registered?: boolean; me?: { id?: string } };
+    return creds.registered && creds.me?.id ? creds.me.id : null;
+  } catch {
+    return null;
+  }
 }
 
 async function main(): Promise<void> {
@@ -194,6 +207,13 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (statusCode === DisconnectReason.restartRequired && !state.creds.registered) {
+        // Jangan hapus creds di sini: reconnect berikutnya yang membawa creds valid
+        // memicu connection 'open' -> status dilaporkan 'connected' ke dashboard.
+        pairing.stop();
+        log('kode pairing dipakai; menunggu login selesai');
+      }
+
       const delay = backoffDelay(reconnectAttempt);
       reconnectAttempt += 1;
       log(`socket tertutup; reconnect dalam ${delay} ms`);
@@ -202,6 +222,20 @@ async function main(): Promise<void> {
       }, delay);
     });
   }
+
+  // Request yang kodenya sudah dibagikan tetapi socket tak pernah membuka ulang
+  // koneksi akan tetap menggantung di code_ready. Bila creds sudah terdaftar,
+  // laporkan connected supaya dashboard tidak menunggu selamanya.
+  const watchdog = setInterval(() => {
+    const id = activePairRequestId;
+    if (!id) return;
+    void (async () => {
+      const me = await registeredJid(env.authDir);
+      if (!me) return;
+      activePairRequestId = null;
+      await api.reportConnected(id, me).catch(() => log('gagal melaporkan status connected'));
+    })();
+  }, 15_000);
 
   await connect();
 }
