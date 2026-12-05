@@ -47,6 +47,7 @@ async function main(): Promise<void> {
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   let stopScheduler: (() => void) | null = null;
+  let activeHeartbeat: ReturnType<typeof setInterval> | null = null;
 
   async function connect(): Promise<void> {
     if (stopped) return;
@@ -155,6 +156,7 @@ async function main(): Promise<void> {
       const status = state.creds.registered ? 'connected' : 'pairing';
       void api.heartbeat(status).catch(() => log('heartbeat gagal'));
     }, env.heartbeatMs);
+    activeHeartbeat = heartbeat;
 
     sock.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect } = update;
@@ -185,6 +187,7 @@ async function main(): Promise<void> {
       if (connection !== 'close') return;
 
       clearInterval(heartbeat);
+      activeHeartbeat = null;
       pairing.stop();
       stopScheduler?.();
       stopScheduler = null;
@@ -236,6 +239,15 @@ async function main(): Promise<void> {
       await api.reportConnected(id, me).catch(() => log('gagal melaporkan status connected'));
     })();
   }, 15_000);
+
+  // Heartbeat level proses: tetap hidup walau connect() gagal sebelum sesi dibuat.
+  // Tanpa ini worker mengira bot mati (last_seen_at basi) padahal prosesnya online.
+  const livenessHeartbeat = setInterval(() => {
+    if (activeHeartbeat) return; // heartbeat sesi aktif sudah menangani
+    void api.heartbeat('pairing').catch(() => undefined);
+  }, env.heartbeatMs);
+  void api.heartbeat('pairing').catch(() => undefined);
+  void livenessHeartbeat;
 
   await connect();
 }
