@@ -53,6 +53,7 @@ const MAX_BODY_BYTES = 4096;
 const BOT_LIMIT = 120;
 const BOT_WINDOW_MS = 60 * 1000;
 const BOT_ERROR_CODES = ['code_expired', 'code_invalid', 'logged_out', 'timeout'] as const;
+const SCHEDULE_CLAIM_LEASE_MS = 5 * 60 * 1000;
 const encoder = new TextEncoder();
 
 const securityHeaders = {
@@ -1847,20 +1848,23 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
   const parsed = await readJsonBody(c);
   if (!parsed.ok) return parsed.response;
   if (readField(parsed.body, 'ok') === false) {
-    await c.env.DB.prepare('UPDATE scheduled_messages SET last_run_at = ?2 WHERE id = ?1')
-      .bind(id, now)
-      .run();
+    if (row.repeat_sec === 0) {
+      // Jadwal sekali jalan dikembalikan ke status siap kirim bila kirim gagal.
+      await c.env.DB.prepare(
+        `UPDATE scheduled_messages SET last_run_at = ?2, next_run_at = ?3, enabled = 1, updated_at = ?2
+         WHERE id = ?1`
+      )
+        .bind(id, now, now)
+        .run();
+    } else {
+      await c.env.DB.prepare('UPDATE scheduled_messages SET last_run_at = ?2 WHERE id = ?1')
+        .bind(id, now)
+        .run();
+    }
     return ok(c, { id, executed_at: now, retry: true });
   }
 
-  // Klaim sudah memajukan next_run_at; jangan majukan lagi.
-  if (row.next_run_at > now) {
-    await c.env.DB.prepare('UPDATE scheduled_messages SET last_run_at = ?2 WHERE id = ?1')
-      .bind(id, now)
-      .run();
-    return ok(c, { id, executed_at: now, next_run_at: row.next_run_at, enabled: row.repeat_sec > 0 });
-  }
-
+  // Klaim hanya meminjam jadwal; laporan sukses yang menetapkan hasil akhir.
   const nextRunAt = row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now;
   const enabled = row.repeat_sec > 0 ? 1 : 0;
   await c.env.DB.prepare(
@@ -1878,19 +1882,21 @@ app.post('/api/bot/schedules/:id/claim', async (c) => {
   const now = Date.now();
   const row = await c.env.DB.prepare(
     `SELECT id, repeat_sec, next_run_at FROM scheduled_messages
-     WHERE id = ?1 AND bot_id = ?2 AND enabled = 1`
+     WHERE id = ?1 AND bot_id = ?2 AND enabled = 1 AND next_run_at <= ?3`
   )
-    .bind(id, botId(c.env))
+    .bind(id, botId(c.env), now)
     .first<{ id: string; repeat_sec: number; next_run_at: number }>();
   if (!row) return ok(c, { claimed: false });
 
-  const nextRunAt = row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now;
-  const enabled = row.repeat_sec > 0 ? 1 : 0;
+  // Lease: jadwal sekali jalan tetap enabled sampai laporan sukses, tetapi
+  // tidak bisa diklaim daemon lain selama pengiriman berlangsung.
+  const nextRunAt =
+    row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now + SCHEDULE_CLAIM_LEASE_MS;
   const result = await c.env.DB.prepare(
-    `UPDATE scheduled_messages SET next_run_at = ?3, last_run_at = ?2, enabled = ?4, updated_at = ?2
-     WHERE id = ?1 AND next_run_at = ?5`
+    `UPDATE scheduled_messages SET next_run_at = ?3, last_run_at = ?2, updated_at = ?2
+     WHERE id = ?1 AND next_run_at = ?4`
   )
-    .bind(id, now, nextRunAt, enabled, row.next_run_at)
+    .bind(id, now, nextRunAt, row.next_run_at)
     .run();
 
   return ok(c, { claimed: (result.meta.changes ?? 0) > 0, next_run_at: nextRunAt });

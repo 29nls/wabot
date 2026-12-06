@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { pollOnce, type PairingDeps } from './pairing';
+import { describe, expect, it, vi } from 'vitest';
+import { pollOnce, startPairingLoop, type PairingDeps } from './pairing';
 
 function deps(overrides: Partial<PairingDeps> = {}): PairingDeps & { logs: string[] } {
   const logs: string[] = [];
@@ -61,5 +61,52 @@ describe('pollOnce', () => {
 
     await expect(pollOnce(d)).rejects.toThrow(/8 karakter/);
     expect(reported).toBe(false);
+  });
+});
+
+describe('startPairingLoop', () => {
+  async function tickWithStatus(
+    getStatus: NonNullable<PairingDeps['getStatus']>
+  ): Promise<{ cancelled: number; logs: string[] }> {
+    let cancelled = 0;
+    const d = deps({
+      getStatus,
+      cancel: () => {
+        cancelled += 1;
+      }
+    });
+    const loop = startPairingLoop(d, 1000);
+    await vi.advanceTimersByTimeAsync(0); // tick pertama: klaim + kode terkirim
+    await vi.advanceTimersByTimeAsync(1000); // tick kedua: checkActive
+    loop.stop();
+    return { cancelled, logs: d.logs };
+  }
+
+  it('tidak menutup socket saat getStatus gagal atau request tidak ditemukan', async () => {
+    vi.useFakeTimers();
+    try {
+      const failed = await tickWithStatus(async () => {
+        throw new Error('network down');
+      });
+      const missing = await tickWithStatus(async () => ({ request: null }));
+
+      expect(failed.cancelled).toBe(0);
+      expect(missing.cancelled).toBe(0);
+      expect(failed.logs.join(' ')).toContain('tidak dapat dibaca');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('menutup socket hanya untuk status akhir', async () => {
+    vi.useFakeTimers();
+    try {
+      const result = await tickWithStatus(async () => ({
+        request: { id: 'pr_1', status: 'expired' }
+      }));
+      expect(result.cancelled).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

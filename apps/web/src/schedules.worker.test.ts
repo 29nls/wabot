@@ -18,7 +18,7 @@ interface FakeCall {
   params: unknown[];
 }
 
-function scheduleDb(): { db: D1Database; calls: FakeCall[] } {
+function scheduleDb(repeatSec = 3600): { db: D1Database; calls: FakeCall[] } {
   const calls: FakeCall[] = [];
 
   function first(sql: string, params: unknown[]): unknown {
@@ -32,9 +32,14 @@ function scheduleDb(): { db: D1Database; calls: FakeCall[] } {
     if (sql.includes('SELECT id FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2')) {
       return params[0] === OWN_ID && params[1] === 'bot_1' ? { id: OWN_ID } : null;
     }
+    if (sql.includes('AND enabled = 1 AND next_run_at <= ?3')) {
+      return params[0] === OWN_ID && params[1] === 'bot_1'
+        ? { id: OWN_ID, repeat_sec: repeatSec, next_run_at: NOW - 1000 }
+        : null;
+    }
     if (sql.includes('FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2')) {
       return params[0] === OWN_ID && params[1] === 'bot_1'
-        ? { id: OWN_ID, repeat_sec: 3600, next_run_at: NOW - 1000 }
+        ? { id: OWN_ID, repeat_sec: repeatSec, next_run_at: NOW - 1000 }
         : null;
     }
     return null;
@@ -282,6 +287,53 @@ describe('schedules bot', () => {
     expect(response.status).toBe(200);
     expect(body.data.enabled).toBe(true);
     expect(body.data.next_run_at).toBeGreaterThan(NOW);
+  });
+
+  it('claim hanya mengambil jadwal jatuh tempo dan tidak menonaktifkan sekali jalan', async () => {
+    const fake = scheduleDb(0);
+    const response = await jsonRequest(
+      `/api/bot/schedules/${OWN_ID}/claim`,
+      { method: 'POST', headers: botHeaders(), body: '{}' },
+      fake.db
+    );
+    const body = (await response.json()) as { data: { claimed: boolean; next_run_at: number } };
+    expect(response.status).toBe(200);
+    expect(body.data.claimed).toBe(true);
+
+    const select = fake.calls.find((call) => call.sql.includes('AND enabled = 1 AND next_run_at <= ?3'));
+    expect(select?.params[2]).toBeGreaterThanOrEqual(NOW);
+
+    const update = fake.calls.find((call) => call.sql.includes('UPDATE scheduled_messages SET next_run_at'));
+    expect(update?.sql).not.toContain('enabled =');
+    expect(update?.params[2]).toBeGreaterThan(NOW);
+    expect(body.data.next_run_at).toBeGreaterThan(NOW);
+  });
+
+  it('executed ok:false mengembalikan next_run_at jadwal sekali jalan', async () => {
+    const fake = scheduleDb(0);
+    const response = await jsonRequest(
+      `/api/bot/schedules/${OWN_ID}/executed`,
+      { method: 'POST', headers: botHeaders(), body: JSON.stringify({ ok: false }) },
+      fake.db
+    );
+    const body = (await response.json()) as { data: { retry: boolean } };
+    expect(response.status).toBe(200);
+    expect(body.data.retry).toBe(true);
+    const update = fake.calls.find((call) => call.sql.includes('SET last_run_at = ?2, next_run_at = ?3, enabled = 1'));
+    expect(update?.params[2]).toBeGreaterThanOrEqual(NOW);
+  });
+
+  it('executed ok:true menonaktifkan jadwal sekali jalan', async () => {
+    const fake = scheduleDb(0);
+    const response = await jsonRequest(
+      `/api/bot/schedules/${OWN_ID}/executed`,
+      { method: 'POST', headers: botHeaders(), body: JSON.stringify({ ok: true }) },
+      fake.db
+    );
+    const body = (await response.json()) as { data: { next_run_at: number; enabled: boolean } };
+    expect(response.status).toBe(200);
+    expect(body.data.enabled).toBe(false);
+    expect(body.data.next_run_at).toBeGreaterThanOrEqual(NOW);
   });
 
   it('POST executed jadwal bot lain 404', async () => {

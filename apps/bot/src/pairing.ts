@@ -57,13 +57,20 @@ export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop:
     }
     if (!deps.getStatus) return;
 
-    const { request } = await deps.getStatus(activeId);
-    if (request && (request.status === 'pending' || request.status === 'dispatched' || request.status === 'code_ready')) {
+    let request: { id: string; status: string } | null;
+    try {
+      ({ request } = await deps.getStatus(activeId));
+    } catch {
+      deps.log('status pairing tidak dapat dibaca; socket dipertahankan');
+      return;
+    }
+    if (!request) return;
+    if (request.status === 'pending' || request.status === 'dispatched' || request.status === 'code_ready') {
       return;
     }
 
     activeId = null;
-    deps.log('permintaan pairing tidak lagi aktif; socket pairing ditutup');
+    deps.log('permintaan pairing berstatus akhir; socket pairing ditutup');
     deps.cancel?.();
   }
 

@@ -398,10 +398,10 @@ async function main(): Promise<void> {
     });
 
     const heartbeat = setInterval(() => {
-      // Status hanya dikirim bila sesi benar-benar terdaftar; sebelum itu
-      // heartbeat liveness (tanpa status) yang menjaga last_seen_at.
-      const status = state.creds.registered ? 'connected' : undefined;
-      void api.heartbeat(status).catch(() => log('heartbeat gagal'));
+      // Heartbeat sesi hanya menjaga last_seen_at. Status dikirim lewat jalur
+      // socket (connection open/close) supaya reconnect 405 tidak dilaporkan
+      // 'connected' hanya karena creds.registered masih tersimpan.
+      void api.heartbeat().catch(() => log('heartbeat gagal'));
     }, env.heartbeatMs);
     activeHeartbeat = heartbeat;
 
