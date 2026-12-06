@@ -331,6 +331,27 @@ function cmdRecStatus(argv) {
   }
 }
 
+function cmdChange(argv) {
+  if (!acquireLock()) {
+    console.log('LOCK_BUSY');
+    return;
+  }
+  try {
+    const state = readState();
+    const note = String(argv.note ?? '').trim();
+    if (!note) {
+      console.log('--note wajib.');
+      return;
+    }
+    state.last_significant_change = new Date().toISOString();
+    writeState(state);
+    log(`change ok: ${note}`);
+    console.log(`Perubahan signifikan dicatat: ${note}`);
+  } finally {
+    releaseLock();
+  }
+}
+
 function cmdStatus() {
   const state = readState();
   console.log(JSON.stringify(state, null, 2));
@@ -360,10 +381,13 @@ switch (command) {
   case 'rec-status':
     cmdRecStatus(argv);
     break;
+  case 'change':
+    cmdChange(argv);
+    break;
   case 'status':
     cmdStatus();
     break;
   default:
-    console.log('Perintah: prepare|ask|check|answer|close|rec|rec-status|status');
+    console.log('Perintah: prepare|ask|check|answer|close|rec|rec-status|change|status');
     process.exitCode = 1;
 }
