@@ -141,11 +141,19 @@ export function createBotApiClient(options: BotApiClientOptions) {
       });
     },
 
-    async heartbeat(status: BotStatusValue['status'], appVersion?: string): Promise<unknown> {
+    async heartbeat(status?: BotStatusValue['status'], appVersion?: string): Promise<unknown> {
       return request('/api/bot/heartbeat', {
-        status,
+        ...(status ? { status } : {}),
         ...(appVersion ? { app_version: appVersion } : {})
       });
+    },
+
+    async getPairRequest(
+      id: string
+    ): Promise<{ request: { id: string; status: string; expires_at: number | null } | null }> {
+      return get(`/api/bot/pair-requests/${encodeURIComponent(id)}`) as Promise<{
+        request: { id: string; status: string; expires_at: number | null } | null;
+      }>;
     },
 
     async getConfig(since?: number): Promise<unknown> {
@@ -195,6 +203,12 @@ export function createBotApiClient(options: BotApiClientOptions) {
 
     async reportExecuted(id: string, ok: boolean): Promise<unknown> {
       return request(`/api/bot/schedules/${encodeURIComponent(id)}/executed`, { ok });
+    },
+
+    async claimSchedule(id: string): Promise<{ claimed: boolean }> {
+      return request(`/api/bot/schedules/${encodeURIComponent(id)}/claim`, {}) as Promise<{
+        claimed: boolean;
+      }>;
     },
 
     async runMaintenance(): Promise<unknown> {

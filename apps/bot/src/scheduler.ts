@@ -22,6 +22,10 @@ export function startScheduler(deps: SchedulerDeps): () => void {
         const sck = sock();
         if (!sck) continue;
         try {
+          // Klaim dulu: next_run_at dimajukan sebelum kirim, sehingga crash
+          // setelah kirim tidak mengirim ulang jadwal yang sama.
+          const claim = await api.claimSchedule(s.id);
+          if (!claim.claimed) continue;
           await sck.sendMessage(s.group_jid, { text: s.message });
           await api.reportExecuted(s.id, true);
         } catch {

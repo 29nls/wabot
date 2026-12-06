@@ -219,6 +219,22 @@ function isBotAuthorized(c: AppContext): boolean {
   );
 }
 
+/**
+ * Status efektif untuk dashboard. Heartbeat yang basi (> 90 detik) berarti
+ * proses daemon tidak hidup, jadi status tersimpan tidak boleh dipercaya.
+ */
+function effectiveBotStatus(
+  status: string,
+  lastSeenAt: number | null,
+  now = Date.now()
+): { status: string; online: boolean } {
+  const online = lastSeenAt != null && now - lastSeenAt <= 90_000;
+  if (online || status === 'unpaired' || status === 'logged_out') {
+    return { status, online };
+  }
+  return { status: 'disconnected', online };
+}
+
 interface PairRow {
   id: string;
   bot_id: string;
@@ -638,7 +654,7 @@ app.get('/api/session', async (c) => {
   }
 
   const id = botId(c.env);
-  let bot: { status: string; last_seen_at: number | null; phone_masked: string | null } | null = null;
+  let bot: { status: string; online: boolean; last_seen_at: number | null; phone_masked: string | null } | null = null;
   let pairRequest: ReturnType<typeof pairPayload> | null = null;
 
   try {
@@ -647,8 +663,10 @@ app.get('/api/session', async (c) => {
       .first<{ status: string; last_seen_at: number | null; phone_jid: string | null }>();
 
     if (row) {
+      const effective = effectiveBotStatus(row.status, row.last_seen_at);
       bot = {
-        status: row.status,
+        status: effective.status,
+        online: effective.online,
         last_seen_at: row.last_seen_at,
         phone_masked: row.phone_jid ? maskPhone(row.phone_jid.split('@')[0]) : null
       };
@@ -1131,8 +1149,19 @@ app.get('/api/overview', async (c) => {
     messages: row.messages_in
   }));
 
+  const botRow = await c.env.DB.prepare('SELECT status, last_seen_at FROM bots WHERE id = ?1')
+    .bind(id)
+    .first<{ status: string; last_seen_at: number | null }>();
+  const effective = botRow
+    ? effectiveBotStatus(botRow.status, botRow.last_seen_at)
+    : { status: 'unpaired', online: false };
+
   return ok(c, {
-    bot: { status: (await c.env.DB.prepare('SELECT status, last_seen_at FROM bots WHERE id = ?1').bind(id).first<{ status: string; last_seen_at: number | null }>()) ?? { status: 'unpaired', last_seen_at: null } },
+    bot: {
+      status: effective.status,
+      online: effective.online,
+      last_seen_at: botRow?.last_seen_at ?? null
+    },
     active_groups: activeGroups?.c ?? 0,
     messages_today: todayStats?.messages ?? 0,
     commands_today: todayStats?.commands ?? 0,
@@ -1809,10 +1838,10 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
   const id = c.req.param('id');
   const now = Date.now();
   const row = await c.env.DB.prepare(
-    `SELECT id, repeat_sec FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2`
+    `SELECT id, repeat_sec, next_run_at FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2`
   )
     .bind(id, botId(c.env))
-    .first<{ id: string; repeat_sec: number }>();
+    .first<{ id: string; repeat_sec: number; next_run_at: number }>();
   if (!row) return fail(c, 404, 'not_found', 'Jadwal tidak ditemukan.');
 
   const parsed = await readJsonBody(c);
@@ -1822,6 +1851,14 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
       .bind(id, now)
       .run();
     return ok(c, { id, executed_at: now, retry: true });
+  }
+
+  // Klaim sudah memajukan next_run_at; jangan majukan lagi.
+  if (row.next_run_at > now) {
+    await c.env.DB.prepare('UPDATE scheduled_messages SET last_run_at = ?2 WHERE id = ?1')
+      .bind(id, now)
+      .run();
+    return ok(c, { id, executed_at: now, next_run_at: row.next_run_at, enabled: row.repeat_sec > 0 });
   }
 
   const nextRunAt = row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now;
@@ -1834,6 +1871,29 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
     .run();
 
   return ok(c, { id, executed_at: now, next_run_at: nextRunAt, enabled: enabled === 1 });
+});
+
+app.post('/api/bot/schedules/:id/claim', async (c) => {
+  const id = c.req.param('id');
+  const now = Date.now();
+  const row = await c.env.DB.prepare(
+    `SELECT id, repeat_sec, next_run_at FROM scheduled_messages
+     WHERE id = ?1 AND bot_id = ?2 AND enabled = 1`
+  )
+    .bind(id, botId(c.env))
+    .first<{ id: string; repeat_sec: number; next_run_at: number }>();
+  if (!row) return ok(c, { claimed: false });
+
+  const nextRunAt = row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now;
+  const enabled = row.repeat_sec > 0 ? 1 : 0;
+  const result = await c.env.DB.prepare(
+    `UPDATE scheduled_messages SET next_run_at = ?3, last_run_at = ?2, enabled = ?4, updated_at = ?2
+     WHERE id = ?1 AND next_run_at = ?5`
+  )
+    .bind(id, now, nextRunAt, enabled, row.next_run_at)
+    .run();
+
+  return ok(c, { claimed: (result.meta.changes ?? 0) > 0, next_run_at: nextRunAt });
 });
 
 app.post('/api/bot/maintenance', async (c) => {
@@ -2044,6 +2104,16 @@ app.post('/api/bot/pair-requests/:id/status', async (c) => {
   return ok(c, { id: row.id, status: 'failed' as PairStatus, error_code: normalizedError });
 });
 
+app.get('/api/bot/pair-requests/:id', async (c) => {
+  const row = await findPairRequest(c, c.req.param('id'));
+  if (!row) {
+    return fail(c, 404, 'not_found', 'Permintaan pairing tidak ditemukan.');
+  }
+  return ok(c, {
+    request: { id: row.id, status: row.status, expires_at: row.expires_at }
+  });
+});
+
 /* -------------------------------- bot: config -------------------------------- */
 
 app.get('/api/bot/config', async (c) => {
@@ -2236,58 +2306,51 @@ app.post('/api/bot/members/xp', async (c) => {
     } as { group_jid: string; user_jid: string; push_name: string | null; delta: number; messages: number });
   }
 
-  // Idempotency check.
-  const existing = await c.env.DB.prepare('SELECT key FROM bot_idempotency WHERE key = ?1')
-    .bind(idempotencyKey)
-    .first<{ key: string }>();
-  if (existing) {
-    return ok(c, { applied: false, duplicate: true, count: 0 });
-  }
-
   const now = Date.now();
   const bot = botId(c.env);
 
-  for (const update of updates) {
-    const group = await c.env.DB.prepare('SELECT jid FROM groups WHERE jid = ?1 AND bot_id = ?2')
-      .bind(update.group_jid, bot)
-      .first<{ jid: string }>();
-    if (!group) {
-      return fail(c, 404, 'not_found', `Grup ${update.group_jid} tidak ditemukan.`);
-    }
+  // Validasi semua grup dalam satu query, bukan satu query per anggota.
+  const groupJids = [...new Set(updates.map((update) => update.group_jid))];
+  const placeholders = groupJids.map((_, index) => `?${index + 2}`).join(', ');
+  const found = await c.env.DB.prepare(
+    `SELECT jid FROM groups WHERE bot_id = ?1 AND jid IN (${placeholders})`
+  )
+    .bind(bot, ...groupJids)
+    .all<{ jid: string }>();
+  const known = new Set((found.results ?? []).map((row) => row.jid));
+  const missing = groupJids.find((jid) => !known.has(jid));
+  if (missing) {
+    return fail(c, 404, 'not_found', `Grup ${missing} tidak ditemukan.`);
   }
 
-  for (const update of updates) {
-    await c.env.DB.prepare(
-      `INSERT INTO members (group_jid, user_jid, push_name, xp, level, message_count, joined_at, last_active_at)
-       VALUES (?1, ?2, ?3, 0, 1, 0, ?4, ?4)
-       ON CONFLICT(group_jid, user_jid) DO NOTHING`
-    )
-      .bind(update.group_jid, update.user_jid, update.push_name, now)
-      .run();
-
-    const current = await c.env.DB.prepare(
-      'SELECT xp FROM members WHERE group_jid = ?1 AND user_jid = ?2'
-    )
-      .bind(update.group_jid, update.user_jid)
-      .first<{ xp: number }>();
-
-    const newXp = (current?.xp ?? 0) + update.delta;
-    const newLevel = Math.floor(Math.sqrt(newXp / 100)) + 1;
-
-    await c.env.DB.prepare(
-      `UPDATE members SET xp = ?3, level = ?4, push_name = COALESCE(?5, push_name),
-         message_count = message_count + ?7, last_active_at = ?6
-       WHERE group_jid = ?1 AND user_jid = ?2`
-    )
-      .bind(update.group_jid, update.user_jid, newXp, newLevel, update.push_name, now, update.messages)
-      .run();
-  }
-
-  await c.env.DB.prepare(
-    'INSERT INTO bot_idempotency (key, bot_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)'
+  // Idempotensi atomik: INSERT yang menang adalah pemilik batch ini.
+  const claim = await c.env.DB.prepare(
+    `INSERT INTO bot_idempotency (key, bot_id, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(key) DO NOTHING`
   )
     .bind(idempotencyKey, bot, now, now + 24 * 60 * 60 * 1000)
     .run();
+
+  if ((claim.meta.changes ?? 0) === 0) {
+    return ok(c, { applied: false, duplicate: true, count: 0 });
+  }
+
+  // Satu statement per anggota (UPSERT dengan increment di SQL), satu batch.
+  await c.env.DB.batch(
+    updates.map((update) =>
+      c.env.DB.prepare(
+        `INSERT INTO members (group_jid, user_jid, push_name, xp, level, message_count, joined_at, last_active_at)
+         VALUES (?1, ?2, ?3, ?4, CAST(floor(sqrt(?4 / 100.0)) AS INTEGER) + 1, ?5, ?6, ?6)
+         ON CONFLICT(group_jid, user_jid) DO UPDATE SET
+           xp = members.xp + excluded.xp,
+           level = CAST(floor(sqrt((members.xp + excluded.xp) / 100.0)) AS INTEGER) + 1,
+           push_name = COALESCE(excluded.push_name, members.push_name),
+           message_count = members.message_count + excluded.message_count,
+           last_active_at = excluded.last_active_at`
+      ).bind(update.group_jid, update.user_jid, update.push_name, update.delta, update.messages, now)
+    )
+  );
 
   return ok(c, { applied: true, duplicate: false, count: updates.length });
 });

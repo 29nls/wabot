@@ -32,8 +32,10 @@ function scheduleDb(): { db: D1Database; calls: FakeCall[] } {
     if (sql.includes('SELECT id FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2')) {
       return params[0] === OWN_ID && params[1] === 'bot_1' ? { id: OWN_ID } : null;
     }
-    if (sql.includes('SELECT id, repeat_sec FROM scheduled_messages')) {
-      return params[0] === OWN_ID && params[1] === 'bot_1' ? { id: OWN_ID, repeat_sec: 3600 } : null;
+    if (sql.includes('FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2')) {
+      return params[0] === OWN_ID && params[1] === 'bot_1'
+        ? { id: OWN_ID, repeat_sec: 3600, next_run_at: NOW - 1000 }
+        : null;
     }
     return null;
   }

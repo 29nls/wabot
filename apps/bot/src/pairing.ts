@@ -2,6 +2,12 @@ export interface PairingDeps {
   claim: () => Promise<{ request: { id: string; phone_number: string } | null }>;
   requestPairingCode: (phone: string) => Promise<string>;
   reportCode: (id: string, code: string) => Promise<unknown>;
+  /** Status terkini permintaan; dipakai untuk mendeteksi pembatalan dari dashboard. */
+  getStatus?: (
+    id: string
+  ) => Promise<{ request: { id: string; status: string } | null }>;
+  /** Dipanggil saat permintaan dibatalkan/kedaluwarsa: tutup socket pairing. */
+  cancel?: () => void;
   isRegistered: () => boolean;
   log: (message: string) => void;
 }
@@ -33,11 +39,39 @@ export async function pollOnce(deps: PairingDeps): Promise<PollResult> {
 export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop: () => void } {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let activeId: string | null = null;
+
+  const tracked: PairingDeps = {
+    ...deps,
+    reportCode: (id, code) => {
+      activeId = id;
+      return deps.reportCode(id, code);
+    }
+  };
+
+  async function checkActive(): Promise<void> {
+    if (!activeId) return;
+    if (deps.isRegistered()) {
+      activeId = null;
+      return;
+    }
+    if (!deps.getStatus) return;
+
+    const { request } = await deps.getStatus(activeId);
+    if (request && (request.status === 'pending' || request.status === 'dispatched' || request.status === 'code_ready')) {
+      return;
+    }
+
+    activeId = null;
+    deps.log('permintaan pairing tidak lagi aktif; socket pairing ditutup');
+    deps.cancel?.();
+  }
 
   async function tick(): Promise<void> {
     if (stopped) return;
     try {
-      await pollOnce(deps);
+      await checkActive();
+      if (!activeId && !deps.isRegistered()) await pollOnce(tracked);
     } catch {
       deps.log('polling pairing gagal; mencoba lagi');
     }

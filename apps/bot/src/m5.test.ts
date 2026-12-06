@@ -100,6 +100,7 @@ describe('scheduler', () => {
       getSchedules: vi.fn(async () => ({
         schedules: [{ id: 'sm_1', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }]
       })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
       reportExecuted: vi.fn(async () => ({})),
       runMaintenance: vi.fn(async () => ({}))
     };
@@ -123,6 +124,7 @@ describe('scheduler', () => {
       getSchedules: vi.fn(async () => ({
         schedules: [{ id: 'sm_2', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }]
       })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
       reportExecuted: vi.fn(async () => ({})),
       runMaintenance: vi.fn(async () => ({}))
     };

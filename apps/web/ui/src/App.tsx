@@ -310,6 +310,7 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
   }
 
   const botLabel = session.bot ? botLabels[session.bot.status] : 'Belum terdaftar';
+  const botOnline = session.bot ? session.bot.online : false;
   const heartbeat =
     session.bot?.last_seen_at != null
       ? new Date(session.bot.last_seen_at).toLocaleString('id-ID', {
@@ -383,7 +384,7 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
               <dt>Bot</dt>
               <dd>
                 <StatusValue tone={session.bot?.status === 'connected' ? 'ok' : 'muted'}>
-                  {botLabel}
+                  {`${botLabel}${session.bot && !botOnline ? ' (offline)' : ''}`}
                 </StatusValue>
               </dd>
             </div>

@@ -34,6 +34,7 @@ export interface SessionData {
   expires_at: number;
   bot: {
     status: BotStatus;
+    online: boolean;
     last_seen_at: number | null;
     phone_masked: string | null;
   } | null;

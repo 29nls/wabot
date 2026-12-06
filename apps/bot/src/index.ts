@@ -8,11 +8,47 @@ import { useAtomicAuthState } from './auth-state';
 import { deleteAuthDir } from './atomic-file';
 import { readEnv } from './env';
 import { startPairingLoop } from './pairing';
-import { parseCommand } from './commands';
+import { parseCommand, type ParsedCommand } from './commands';
 import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { startGame, answerGame } from './games';
 import { startScheduler } from './scheduler';
+import { antiLinkDecision, SpamTracker } from './moderation';
+import { XpBuffer } from './xp-buffer';
+import { ConfigCache } from './config-cache';
+import { syncGroupsOnce } from './group-sync';
+import { renderTemplate } from './templates';
+
+interface GroupSettings {
+  prefix: string;
+  welcome_enabled: number;
+  welcome_template: string;
+  goodbye_enabled: number;
+  goodbye_template: string;
+  anti_link_mode: 'off' | 'delete' | 'kick';
+  link_allowlist: string;
+  anti_spam_enabled: number;
+  spam_max_msgs: number;
+  spam_window_sec: number;
+  spam_action: 'warn' | 'delete' | 'mute';
+  xp_enabled: number;
+  xp_per_message: number;
+  level_up_announce: number;
+}
+
+interface GroupConfig {
+  jid: string;
+  name: string;
+  member_count: number;
+  is_active: number;
+  settings: GroupSettings;
+  commands: Array<{ trigger: string; response: string; enabled: number }>;
+}
+
+interface BotConfig {
+  now: number;
+  groups: GroupConfig[];
+}
 
 function quotedMessage(msg: WAMessage, jid: string): WAMessage | undefined {
   const context = msg.message?.extendedTextMessage?.contextInfo;
@@ -39,15 +75,284 @@ async function registeredJid(authDir: string): Promise<string | null> {
   }
 }
 
+function parseAllowlist(raw: string): string[] {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 async function main(): Promise<void> {
   const env = readEnv(process.env);
   const api = createBotApiClient({ baseUrl: env.apiUrl, apiKey: env.apiKey });
+  const configCache = new ConfigCache<BotConfig>(
+    () => api.getConfig() as Promise<BotConfig>,
+    10_000
+  );
+  const xpBuffer = new XpBuffer(50, 60_000);
+  const spamTrackers = new Map<string, SpamTracker>();
+  let flushingXp = false;
   let reconnectAttempt = 0;
   let stopped = false;
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   let stopScheduler: (() => void) | null = null;
   let activeHeartbeat: ReturnType<typeof setInterval> | null = null;
+
+  function spamTrackerFor(jid: string, settings: GroupSettings): SpamTracker {
+    const key = `${jid}|${settings.spam_max_msgs}|${settings.spam_window_sec}`;
+    const existing = spamTrackers.get(key);
+    if (existing) return existing;
+    const tracker = new SpamTracker(
+      settings.spam_max_msgs || 8,
+      (settings.spam_window_sec || 10) * 1000
+    );
+    spamTrackers.set(key, tracker);
+    return tracker;
+  }
+
+  async function flushXp(): Promise<void> {
+    if (flushingXp || xpBuffer.size() === 0) return;
+    flushingXp = true;
+    const updates = xpBuffer.drain();
+    try {
+      await api.sendXp(
+        updates.map((update) => ({
+          group_jid: update.groupJid,
+          user_jid: update.userJid,
+          push_name: update.pushName,
+          delta: update.delta
+        })),
+        `xp-${env.botId}-${Date.now()}`
+      );
+    } catch {
+      // Kembalikan ke buffer supaya tidak hilang saat API sesaat gagal.
+      for (const update of updates) xpBuffer.record(update);
+      log('flush XP gagal; data dikembalikan ke buffer');
+    } finally {
+      flushingXp = false;
+    }
+  }
+
+  const xpTimer = setInterval(() => void flushXp(), 60_000);
+  void xpTimer;
+
+  async function syncGroups(sock: ReturnType<typeof makeWASocket>): Promise<void> {
+    try {
+      const all = await sock.groupFetchAllParticipating();
+      const groups = Object.values(all).map((group) => ({
+        jid: group.id,
+        name: group.subject,
+        member_count: group.participants?.length ?? 0,
+        owner_jid: group.owner ?? null
+      }));
+      if (groups.length > 0) {
+        await syncGroupsOnce((list, complete) => api.syncGroups(list, complete), groups, true);
+        log(`sinkronisasi ${groups.length} grup selesai`);
+      }
+    } catch {
+      log('sinkronisasi grup gagal');
+    }
+  }
+
+  async function handleParticipants(
+    sock: ReturnType<typeof makeWASocket>,
+    event: { id: string; participants: Array<{ id: string }>; action: string }
+  ): Promise<void> {
+    if (event.action !== 'add') return;
+    const config = await configCache.get();
+    const group = config.groups.find((item) => item.jid === event.id);
+    if (!group || !group.settings.welcome_enabled) return;
+
+    const template = group.settings.welcome_template;
+    if (!template.trim()) return;
+
+    for (const participant of event.participants.map((item) => item.id)) {
+      const name = participant.split('@')[0];
+      const text = renderTemplate(template, {
+        mention: `@${name}`,
+        name,
+        group: group.name,
+        memberCount: group.member_count
+      });
+      await sock
+        .sendMessage(event.id, { text, mentions: [participant] })
+        .catch(() => log('gagal mengirim pesan selamat datang'));
+    }
+  }
+
+  async function handleCommand(
+    sock: ReturnType<typeof makeWASocket>,
+    msg: WAMessage,
+    jid: string,
+    command: ParsedCommand,
+    group: GroupConfig
+  ): Promise<void> {
+    const custom = group.commands.find(
+      (item) => item.enabled && item.trigger.toLowerCase() === command.name
+    );
+    if (custom) {
+      await sock.sendMessage(jid, { text: custom.response });
+      return;
+    }
+
+    if (command.name === 'poll') {
+      if (!(await sendPoll(sock, jid, command.rawArgs))) {
+        await sock.sendMessage(jid, { text: 'Format: .poll "Pertanyaan" "Opsi A" "Opsi B"' });
+      }
+      return;
+    }
+
+    if (command.name === 'sticker') {
+      const quoted = quotedMessage(msg, jid);
+      const result = await sendSticker(sock, jid, quoted);
+      if (result !== 'ok') {
+        await sock.sendMessage(jid, {
+          text:
+            result === 'no_media'
+              ? 'Balas gambar atau video dengan .sticker'
+              : result === 'too_large'
+                ? 'Media maksimal 5 MB.'
+                : 'Media tidak bisa dijadikan stiker.'
+        });
+      }
+      return;
+    }
+
+    if (command.name === 'tebak') {
+      const started = startGame(jid, msg.key.participant ?? 'unknown', () => {
+        void sock.sendMessage(jid, { text: 'Waktu habis. Kata tidak terjawab.' });
+      });
+      if (!started.isNew) {
+        await sock.sendMessage(jid, { text: 'Masih ada ronde berjalan. Jawab dulu.' });
+        return;
+      }
+      await sock.sendMessage(jid, {
+        text: `Tebak kata ${started.word.length} huruf. Waktu 60 detik. Jawab dengan .jawab <kata>`
+      });
+      return;
+    }
+
+    if (command.name === 'jawab') {
+      const guess = command.rawArgs;
+      if (!guess) return;
+      const result = answerGame(jid, guess);
+      if (result === 'none') {
+        await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' });
+      } else if (result === 'wrong') {
+        await sock.sendMessage(jid, { text: 'Salah, coba lagi.' });
+      } else {
+        await sock.sendMessage(jid, { text: 'Benar! +25 XP' });
+        const userJid = msg.key.participant;
+        if (userJid) {
+          const key = `game-${jid}-${userJid}-${Date.now()}`;
+          void api
+            .sendXp([{ group_jid: jid, user_jid: userJid, delta: 25 }], key)
+            .catch(() => log('gagal mengirim XP game'));
+        }
+      }
+    }
+  }
+
+  async function handleMessage(
+    sock: ReturnType<typeof makeWASocket>,
+    msg: WAMessage
+  ): Promise<void> {
+    const jid = msg.key.remoteJid;
+    if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
+
+    const text = msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? '';
+    const sender = msg.key.participant ?? '';
+
+    let config: BotConfig;
+    try {
+      config = await configCache.get();
+    } catch {
+      return;
+    }
+
+    const group = config.groups.find((item) => item.jid === jid);
+    if (!group || !group.is_active) return;
+    const settings = group.settings;
+
+    if (settings.anti_spam_enabled && sender) {
+      const tracker = spamTrackerFor(jid, settings);
+      if (tracker.isSpamming(sender)) {
+        if (settings.spam_action !== 'warn') {
+          await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
+        }
+        await sock
+          .sendMessage(jid, { text: 'Pelan-pelan. Terlalu banyak pesan dalam waktu singkat.' })
+          .catch(() => undefined);
+        void api
+          .sendAudit([
+            {
+              group_jid: jid,
+              actor_jid: sender,
+              action: 'spam_detected',
+              target_jid: sender,
+              detail: JSON.stringify({ action: settings.spam_action })
+            }
+          ])
+          .catch(() => undefined);
+        return;
+      }
+    }
+
+    if (text) {
+      const decision = antiLinkDecision(
+        settings.anti_link_mode,
+        text,
+        parseAllowlist(settings.link_allowlist)
+      );
+      if (decision !== 'none') {
+        await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
+        if (decision === 'kick' && sender) {
+          await sock.groupParticipantsUpdate(jid, [sender], 'remove').catch(() => undefined);
+        }
+        await sock
+          .sendMessage(jid, {
+            text:
+              decision === 'kick'
+                ? 'Tautan terlarang. Anggota dikeluarkan dari grup.'
+                : 'Tautan terlarang di grup ini.'
+          })
+          .catch(() => undefined);
+        void api
+          .sendAudit([
+            {
+              group_jid: jid,
+              actor_jid: sender || 'unknown',
+              action: decision === 'kick' ? 'antilink_kick' : 'antilink_delete',
+              target_jid: sender || null,
+              detail: null
+            }
+          ])
+          .catch(() => undefined);
+        return;
+      }
+    }
+
+    const command = parseCommand(text, settings.prefix || '.');
+    if (command) {
+      await handleCommand(sock, msg, jid, command, group);
+      return;
+    }
+
+    if (settings.xp_enabled && sender) {
+      xpBuffer.record({
+        groupJid: jid,
+        userJid: sender,
+        pushName: msg.pushName ?? null,
+        delta: settings.xp_per_message || 5
+      });
+      if (xpBuffer.shouldFlush()) void flushXp();
+    }
+  }
 
   async function connect(): Promise<void> {
     if (stopped) return;
@@ -67,93 +372,35 @@ async function main(): Promise<void> {
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
-      for (const msg of messages) void handleMessage(msg);
+      for (const msg of messages) void handleMessage(sock, msg);
     });
 
-    async function handleMessage(msg: WAMessage): Promise<void> {
-      const jid = msg.key.remoteJid;
-      if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
-
-      const text =
-        msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? '';
-      const command = parseCommand(text, '.');
-      if (!command) return;
-
-      try {
-        if (command.name === 'poll') {
-          if (!(await sendPoll(sock, jid, command.rawArgs))) {
-            await sock.sendMessage(jid, { text: 'Format: .poll "Pertanyaan" "Opsi A" "Opsi B"' });
-          }
-          return;
-        }
-
-        if (command.name === 'sticker') {
-          const quoted = quotedMessage(msg, jid);
-          const result = await sendSticker(sock, jid, quoted);
-          if (result !== 'ok') {
-            await sock.sendMessage(jid, {
-              text:
-                result === 'no_media'
-                  ? 'Balas gambar atau video dengan .sticker'
-                  : result === 'too_large'
-                    ? 'Media maksimal 5 MB.'
-                    : 'Media tidak bisa dijadikan stiker.'
-            });
-          }
-          return;
-        }
-
-        if (command.name === 'tebak') {
-          const started = startGame(jid, msg.key.participant ?? 'unknown', () => {
-            void sock.sendMessage(jid, { text: 'Waktu habis. Kata tidak terjawab.' });
-          });
-          if (!started.isNew) {
-            await sock.sendMessage(jid, { text: 'Masih ada ronde berjalan. Jawab dulu.' });
-            return;
-          }
-          await sock.sendMessage(jid, {
-            text: `Tebak kata ${started.word.length} huruf. Waktu 60 detik. Jawab dengan .jawab <kata>`
-          });
-          return;
-        }
-
-        if (command.name === 'jawab') {
-          const guess = command.rawArgs;
-          if (!guess) return;
-          const result = answerGame(jid, guess);
-          if (result === 'none') {
-            await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' });
-          } else if (result === 'wrong') {
-            await sock.sendMessage(jid, { text: 'Salah, coba lagi.' });
-          } else {
-            await sock.sendMessage(jid, { text: 'Benar! +25 XP' });
-            const userJid = msg.key.participant;
-            if (userJid) {
-              const key = `game-${jid}-${userJid}-${Date.now()}`;
-              void api
-                .sendXp([{ group_jid: jid, user_jid: userJid, delta: 25 }], key)
-                .catch(() => log('gagal mengirim XP game'));
-            }
-          }
-        }
-      } catch {
-        log('handler pesan gagal');
-      }
-    }
+    sock.ev.on('group-participants.update', (event) => {
+      void handleParticipants(sock, event).catch(() => log('handler peserta gagal'));
+    });
 
     const pairing = startPairingLoop({
       claim: () => api.claimPairRequest(),
       requestPairingCode: (phone) => sock.requestPairingCode(phone),
       reportCode: (id, code) => {
         activePairRequestId = id;
+        void api.heartbeat('pairing').catch(() => undefined);
         return api.reportCode(id, code);
+      },
+      getStatus: (id) => api.getPairRequest(id),
+      cancel: () => {
+        activePairRequestId = null;
+        log('pairing dibatalkan; menutup socket');
+        sock.end(undefined);
       },
       isRegistered: () => Boolean(state.creds.registered),
       log
     });
 
     const heartbeat = setInterval(() => {
-      const status = state.creds.registered ? 'connected' : 'pairing';
+      // Status hanya dikirim bila sesi benar-benar terdaftar; sebelum itu
+      // heartbeat liveness (tanpa status) yang menjaga last_seen_at.
+      const status = state.creds.registered ? 'connected' : undefined;
       void api.heartbeat(status).catch(() => log('heartbeat gagal'));
     }, env.heartbeatMs);
     activeHeartbeat = heartbeat;
@@ -210,6 +457,12 @@ async function main(): Promise<void> {
         return;
       }
 
+      // Status jujur: socket tertutup, jangan biarkan dashboard mengira connected.
+      // Saat pairing aktif, status 'pairing' sengaja dipertahankan.
+      if (!activePairRequestId) {
+        void api.heartbeat('disconnected').catch(() => undefined);
+      }
+
       if (statusCode === DisconnectReason.restartRequired && !state.creds.registered) {
         // Jangan hapus creds di sini: reconnect berikutnya yang membawa creds valid
         // memicu connection 'open' -> status dilaporkan 'connected' ke dashboard.
@@ -219,7 +472,7 @@ async function main(): Promise<void> {
 
       const delay = backoffDelay(reconnectAttempt);
       reconnectAttempt += 1;
-      log(`socket tertutup; reconnect dalam ${delay} ms`);
+      log(`socket tertutup (kode ${statusCode ?? 'tidak diketahui'}); reconnect dalam ${delay} ms`);
       setTimeout(() => {
         void connect().catch(() => log('reconnect gagal'));
       }, delay);
@@ -244,9 +497,10 @@ async function main(): Promise<void> {
   // Tanpa ini worker mengira bot mati (last_seen_at basi) padahal prosesnya online.
   const livenessHeartbeat = setInterval(() => {
     if (activeHeartbeat) return; // heartbeat sesi aktif sudah menangani
-    void api.heartbeat('pairing').catch(() => undefined);
+    // Tanpa status: jangan menimpa status sesi yang dilaporkan jalur socket.
+    void api.heartbeat().catch(() => undefined);
   }, env.heartbeatMs);
-  void api.heartbeat('pairing').catch(() => undefined);
+  void api.heartbeat().catch(() => undefined);
   void livenessHeartbeat;
 
   await connect();
