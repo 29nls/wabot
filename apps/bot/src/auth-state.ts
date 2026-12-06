@@ -35,8 +35,9 @@ export async function useAtomicAuthState(dir: string): Promise<AtomicAuthState> 
   let queue: Promise<void> = Promise.resolve();
 
   function persist(file: string, value: unknown): Promise<void> {
-    queue = queue.then(() => writeAtomic(file, JSON.stringify(value, BufferJSON.replacer)));
-    return queue;
+    const write = queue.then(() => writeAtomic(file, JSON.stringify(value, BufferJSON.replacer)));
+    queue = write.catch(() => undefined);
+    return write;
   }
 
   const keysStore = {

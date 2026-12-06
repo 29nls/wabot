@@ -240,15 +240,16 @@ async function main(): Promise<void> {
     if (command.name === 'jawab') {
       const guess = command.rawArgs;
       if (!guess) return;
-      const result = answerGame(jid, guess);
+      const result = answerGame(jid, guess, msg.key.participant ?? '');
       if (result === 'none') {
         await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' });
       } else if (result === 'wrong') {
         await sock.sendMessage(jid, { text: 'Salah, coba lagi.' });
       } else {
-        await sock.sendMessage(jid, { text: 'Benar! +25 XP' });
+        const awardXp = group.settings.xp_enabled === 1;
+        await sock.sendMessage(jid, { text: awardXp ? 'Benar! +25 XP' : 'Benar!' });
         const userJid = msg.key.participant;
-        if (userJid) {
+        if (awardXp && userJid) {
           const key = `game-${jid}-${userJid}-${Date.now()}`;
           void api
             .sendXp([{ group_jid: jid, user_jid: userJid, delta: 25 }], key)

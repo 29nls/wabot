@@ -1857,8 +1857,12 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
         .bind(id, now, now)
         .run();
     } else {
-      await c.env.DB.prepare('UPDATE scheduled_messages SET last_run_at = ?2 WHERE id = ?1')
-        .bind(id, now)
+      // Kirim gagal: jadwal berulang dikembalikan ke siap kirim pada tick berikutnya.
+      await c.env.DB.prepare(
+        `UPDATE scheduled_messages SET last_run_at = ?2, next_run_at = ?3, updated_at = ?2
+         WHERE id = ?1`
+      )
+        .bind(id, now, now)
         .run();
     }
     return ok(c, { id, executed_at: now, retry: true });

@@ -50,7 +50,11 @@ export function startGame(
   return { word, isNew: true };
 }
 
-export function answerGame(groupJid: string, guess: string): 'correct' | 'wrong' | 'none' {
+export function answerGame(
+  groupJid: string,
+  guess: string,
+  expectedJid: string
+): 'correct' | 'wrong' | 'none' {
   const s = sessions.get(groupJid);
   if (!s || Date.now() > s.expiresAt) {
     if (s) {
@@ -59,7 +63,7 @@ export function answerGame(groupJid: string, guess: string): 'correct' | 'wrong'
     }
     return 'none';
   }
-  if (guess.trim().toLowerCase() === s.word) {
+  if (guess.trim().toLowerCase() === s.word && expectedJid === s.startedBy) {
     clearTimeout(s.timer);
     sessions.delete(groupJid);
     return 'correct';

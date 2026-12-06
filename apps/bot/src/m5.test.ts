@@ -57,7 +57,7 @@ describe('games', () => {
     expect(result.isNew).toBe(true);
     expect(result.word.length).toBeGreaterThan(0);
     expect(getActiveWord('game1@g.us')).toBe(result.word);
-    answerGame('game1@g.us', result.word);
+    answerGame('game1@g.us', result.word, 'u@s.whatsapp.net');
   });
 
   it('ronde ganda tidak membuat sesi baru', () => {
@@ -65,14 +65,20 @@ describe('games', () => {
     const second = startGame('game2@g.us', 'u@s.whatsapp.net', () => undefined);
     expect(second.isNew).toBe(false);
     expect(second.word).toBe(first.word);
-    answerGame('game2@g.us', first.word);
+    answerGame('game2@g.us', first.word, 'u@s.whatsapp.net');
   });
 
   it('jawaban salah lalu benar', () => {
     const { word } = startGame('game3@g.us', 'u@s.whatsapp.net', () => undefined);
-    expect(answerGame('game3@g.us', 'salah-pasti')).toBe('wrong');
-    expect(answerGame('game3@g.us', word.toUpperCase())).toBe('correct');
-    expect(answerGame('game3@g.us', word)).toBe('none');
+    expect(answerGame('game3@g.us', 'salah-pasti', 'u@s.whatsapp.net')).toBe('wrong');
+    expect(answerGame('game3@g.us', word.toUpperCase(), 'u@s.whatsapp.net')).toBe('correct');
+    expect(answerGame('game3@g.us', word, 'u@s.whatsapp.net')).toBe('none');
+  });
+
+  it('anggota lain tidak bisa menjawab untuk peraih XP', () => {
+    const { word } = startGame('game5@g.us', 'a@s.whatsapp.net', () => undefined);
+    expect(answerGame('game5@g.us', word, 'b@s.whatsapp.net')).toBe('wrong');
+    expect(answerGame('game5@g.us', word, 'a@s.whatsapp.net')).toBe('correct');
   });
 
   it('ronde kedaluwarsa memicu timer dan menjadi none', async () => {
@@ -81,7 +87,7 @@ describe('games', () => {
     await vi.advanceTimersByTimeAsync(1001);
     expect(onExpire).toHaveBeenCalledOnce();
     expect(getActiveWord('game4@g.us')).toBeNull();
-    expect(answerGame('game4@g.us', 'apa')).toBe('none');
+    expect(answerGame('game4@g.us', 'apa', 'u@s.whatsapp.net')).toBe('none');
   });
 });
 
