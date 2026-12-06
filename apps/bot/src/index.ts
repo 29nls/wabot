@@ -17,7 +17,7 @@ import { antiLinkDecision, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
-import { renderTemplate } from './templates';
+import { handleParticipants as handleParticipantEvent } from './participants';
 
 interface GroupSettings {
   prefix: string;
@@ -163,26 +163,9 @@ async function main(): Promise<void> {
     sock: ReturnType<typeof makeWASocket>,
     event: { id: string; participants: Array<{ id: string }>; action: string }
   ): Promise<void> {
-    if (event.action !== 'add') return;
     const config = await configCache.get();
     const group = config.groups.find((item) => item.jid === event.id);
-    if (!group || !group.settings.welcome_enabled) return;
-
-    const template = group.settings.welcome_template;
-    if (!template.trim()) return;
-
-    for (const participant of event.participants.map((item) => item.id)) {
-      const name = participant.split('@')[0];
-      const text = renderTemplate(template, {
-        mention: `@${name}`,
-        name,
-        group: group.name,
-        memberCount: group.member_count
-      });
-      await sock
-        .sendMessage(event.id, { text, mentions: [participant] })
-        .catch(() => log('gagal mengirim pesan selamat datang'));
-    }
+    await handleParticipantEvent(sock, event, group, log);
   }
 
   async function handleCommand(
