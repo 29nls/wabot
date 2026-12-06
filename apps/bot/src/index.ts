@@ -244,7 +244,11 @@ async function main(): Promise<void> {
       if (result === 'none') {
         await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' });
       } else if (result === 'wrong') {
-        await sock.sendMessage(jid, { text: 'Salah, coba lagi.' });
+        // Bedakan "salah kata" dari "bukan pembuka ronde" supaya anggota lain
+        // tidak menebak kata yang benar berulang kali tanpa pernah menang.
+        await sock.sendMessage(jid, {
+          text: 'Salah, atau ronde ini dibuka anggota lain. Hanya pembuka ronde yang bisa menjawab.'
+        });
       } else {
         const awardXp = group.settings.xp_enabled === 1;
         await sock.sendMessage(jid, { text: awardXp ? 'Benar! +25 XP' : 'Benar!' });
@@ -422,6 +426,10 @@ async function main(): Promise<void> {
             log
           });
         }
+
+        // Sinkronkan daftar grup ke D1 sekali per sesi; tanpa ini grup baru
+        // tidak pernah muncul di /api/bot/config dan semua fitur per-grup mati.
+        void syncGroups(sock);
 
         if (activePairRequestId && me) {
           const requestId = activePairRequestId;
