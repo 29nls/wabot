@@ -241,7 +241,11 @@ function cmdCheck() {
     console.log('IDLE');
     return;
   }
-  console.log(`DUE ${due.map((q) => q.id).join(',')}`);
+  // Bucket 5 menit: output berubah berkala supaya run Fase B yang gagal
+  // (rate limit / crash) tetap memicu percobaan ulang, bukan terkunci di
+  // DUE yang sama selamanya dan di-suppress monitor sebagai "no_change".
+  const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+  console.log(`DUE ${due.map((q) => q.id).join(',')} t=${bucket}`);
 }
 
 function updateQuestion(argv, by) {
