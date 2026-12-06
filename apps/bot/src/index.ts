@@ -13,7 +13,7 @@ import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { startGame, answerGame } from './games';
 import { startScheduler } from './scheduler';
-import { antiLinkDecision, SpamTracker } from './moderation';
+import { antiLinkDecision, kickSucceeded, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
@@ -316,14 +316,28 @@ async function main(): Promise<void> {
       );
       if (decision !== 'none') {
         await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
+        let kickFailed = false;
+        let kickDetail: string | null = null;
         if (decision === 'kick' && sender) {
-          await sock.groupParticipantsUpdate(jid, [sender], 'remove').catch(() => undefined);
+          // Jangan mengumumkan kick sebelum status WhatsApp diketahui; gagal
+          // (mis. bot bukan admin) harus dilaporkan jujur dan tercatat di audit.
+          const results = await sock
+            .groupParticipantsUpdate(jid, [sender], 'remove')
+            .catch(() => null);
+          kickFailed = !kickSucceeded(results);
+          if (kickFailed) {
+            kickDetail = JSON.stringify({
+              status: results?.map((item) => item.status) ?? 'throw'
+            });
+          }
         }
         await sock
           .sendMessage(jid, {
             text:
               decision === 'kick'
-                ? 'Tautan terlarang. Anggota dikeluarkan dari grup.'
+                ? kickFailed
+                  ? 'Tautan terlarang, tetapi bot gagal mengeluarkan anggota. Periksa izin admin bot.'
+                  : 'Tautan terlarang. Anggota dikeluarkan dari grup.'
                 : 'Tautan terlarang di grup ini.'
           })
           .catch(() => undefined);
@@ -332,9 +346,14 @@ async function main(): Promise<void> {
             {
               group_jid: jid,
               actor_jid: sender || 'unknown',
-              action: decision === 'kick' ? 'antilink_kick' : 'antilink_delete',
+              action:
+                decision === 'kick'
+                  ? kickFailed
+                    ? 'antilink_kick_failed'
+                    : 'antilink_kick'
+                  : 'antilink_delete',
               target_jid: sender || null,
-              detail: null
+              detail: kickDetail
             }
           ])
           .catch(() => undefined);
