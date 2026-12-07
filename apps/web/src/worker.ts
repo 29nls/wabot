@@ -551,6 +551,15 @@ app.post('/api/admin/schema', async (c) => {
 
   try {
     const result = await ensureSchema(c.env.DB);
+    if (result.to < SCHEMA_VERSION) {
+      // Terkunci proses lain (atau belum mutakhir): 503 retryable, bukan 200 palsu.
+      return fail(c, 503, 'schema_pending', 'Skema sedang disiapkan. Coba lagi sebentar.', {
+        from: result.from,
+        to: result.to,
+        applied: result.applied,
+        locked: result.locked ?? false
+      });
+    }
     return ok(c, { from: result.from, to: result.to, applied: result.applied });
   } catch {
     return fail(c, 500, 'bootstrap_failed', 'Bootstrap skema gagal.');

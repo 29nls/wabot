@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import { app, type Env } from './worker';
+import { signSession, type SessionPayload } from './auth';
 
 function fakeDb(result: unknown = { ok: 1 }, throws = false): D1Database {
   return {
@@ -139,6 +140,52 @@ describe('worker routes', () => {
 
     // Tanpa sesi, 401 lebih dulu; flag tidak boleh membuka akses tanpa login.
     expect(response.status).toBe(401);
+  });
+
+  it('returns 503 schema_pending when schema bootstrap is locked by another process', async () => {
+    const payload: SessionPayload = {
+      sub: 'owner',
+      iat: Date.now(),
+      exp: Date.now() + 60000,
+      csrf: 'csrf-token',
+      session_version: 0
+    };
+    const token = await signSession(payload, 'secret-yang-cukup-panjang');
+    const db = {
+      prepare: (sql: string) => ({
+        bind: () => ({
+          first: async () => {
+            if (sql.includes('session_version FROM bots')) return { session_version: 0 };
+            return null; // kunci schema_bootstrap gagal diklaim
+          }
+        }),
+        first: async () => {
+          if (sql.includes('session_version FROM bots')) return { session_version: 0 };
+          if (sql.includes('MAX(version)')) return { version: 1 };
+          return null;
+        }
+      }),
+      batch: async () => []
+    } as unknown as D1Database;
+
+    const response = await app.request(
+      '/api/admin/schema',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:8787',
+          Cookie: `wabot_session=${token}`,
+          'X-CSRF-Token': 'csrf-token'
+        }
+      },
+      makeEnv({ DB: db, SCHEMA_BOOTSTRAP: 'true' })
+    );
+
+    const body = (await response.json()) as { ok: boolean; error: { code: string; locked: boolean } };
+    expect(response.status).toBe(503);
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('schema_pending');
+    expect(body.error.locked).toBe(true);
   });
 
   it('returns JSON 404 for unknown API routes', async () => {

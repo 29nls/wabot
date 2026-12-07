@@ -100,6 +100,8 @@ export interface BootstrapResult {
   from: number;
   to: number;
   applied: string[];
+  /** Kunci bootstrap dipegang proses lain: skema masih pending, bukan mutakhir. */
+  locked?: boolean;
 }
 
 /**
@@ -159,7 +161,7 @@ export async function ensureSchema(db: D1Database): Promise<BootstrapResult> {
     .bind(LOCK_NAME, now, now + LOCK_TTL_MS)
     .first<{ key: string }>();
 
-  if (!claimed) return { from, to: from, applied: [] };
+  if (!claimed) return { from, to: from, applied: [], locked: true };
 
   return applyMigrations(db);
 }
