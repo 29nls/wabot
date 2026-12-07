@@ -149,6 +149,65 @@ describe('scheduler', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(api.getSchedules.mock.calls.length).toBe(callsBeforeStop);
   });
+
+  it('tidak mengirim report false saat report sukses gagal setelah kirim berhasil', async () => {
+    const { sock, sendMessage } = fakeSock();
+    const logs: string[] = [];
+    const api = {
+      getSchedules: vi.fn(async () => ({
+        schedules: [{ id: 'sm_3', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }]
+      })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async (_id: string, ok: boolean) => {
+        if (ok) throw new Error('jaringan putus');
+        return {};
+      }),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => sock,
+      log: (msg) => {
+        logs.push(msg);
+      },
+      intervalMs: 1000
+    });
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(sendMessage).toHaveBeenCalledWith('g@g.us', { text: 'halo' });
+    expect(api.reportExecuted).toHaveBeenCalledWith('sm_3', true);
+    expect(api.reportExecuted).not.toHaveBeenCalledWith('sm_3', false);
+    expect(logs.join('\n')).toContain('sm_3');
+    stop();
+  });
+
+  it('tetap mengirim report false saat pengiriman gagal', async () => {
+    const sendMessage = vi.fn(async () => {
+      throw new Error('socket putus');
+    });
+    const sock = { sendMessage } as unknown as WASocket;
+    const api = {
+      getSchedules: vi.fn(async () => ({
+        schedules: [{ id: 'sm_4', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }]
+      })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async () => ({})),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => sock,
+      log: () => undefined,
+      intervalMs: 1000
+    });
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(api.reportExecuted).toHaveBeenCalledWith('sm_4', false);
+    expect(api.reportExecuted).not.toHaveBeenCalledWith('sm_4', true);
+    stop();
+  });
 });
 
 describe('sendSticker', () => {
