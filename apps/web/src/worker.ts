@@ -50,6 +50,8 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_LIMIT = 5;
 const LOGIN_WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 4096;
+/** Payload bot yang sah (XP 50 entri, sync grup) melebihi batas dashboard 4 KB. */
+const BOT_MAX_BODY_BYTES = 128 * 1024;
 const BOT_LIMIT = 120;
 const BOT_WINDOW_MS = 60 * 1000;
 const BOT_ERROR_CODES = ['code_expired', 'code_invalid', 'logged_out', 'timeout'] as const;
@@ -148,9 +150,12 @@ function readPassword(body: unknown): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : null;
 }
 
-async function readJsonBody(c: AppContext): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
+async function readJsonBody(
+  c: AppContext,
+  maxBytes: number = MAX_BODY_BYTES
+): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
   const declaredLength = Number(c.req.header('content-length') ?? 0);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     return {
       ok: false,
       response: fail(c, 413, 'payload_too_large', 'Permintaan terlalu besar.')
@@ -175,7 +180,7 @@ async function readJsonBody(c: AppContext): Promise<{ ok: true; body: unknown } 
     };
   }
 
-  if (encoder.encode(text).byteLength > MAX_BODY_BYTES) {
+  if (encoder.encode(text).byteLength > maxBytes) {
     return {
       ok: false,
       response: fail(c, 413, 'payload_too_large', 'Permintaan terlalu besar.')
@@ -1845,7 +1850,7 @@ app.post('/api/bot/schedules/:id/executed', async (c) => {
     .first<{ id: string; repeat_sec: number; next_run_at: number }>();
   if (!row) return fail(c, 404, 'not_found', 'Jadwal tidak ditemukan.');
 
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
   if (readField(parsed.body, 'ok') === false) {
     if (row.repeat_sec === 0) {
@@ -1907,7 +1912,7 @@ app.post('/api/bot/schedules/:id/claim', async (c) => {
 });
 
 app.post('/api/bot/maintenance', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
 
   const now = Date.now();
@@ -1945,7 +1950,7 @@ app.post('/api/bot/maintenance', async (c) => {
 
 
 app.post('/api/bot/heartbeat', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
 
   const statusRaw = readField(parsed.body, 'status');
@@ -2019,7 +2024,7 @@ app.post('/api/bot/pair-requests/claim', async (c) => {
 });
 
 app.post('/api/bot/pair-requests/:id/code', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
 
   const code = normalizePairCode(readField(parsed.body, 'code'));
@@ -2056,7 +2061,7 @@ app.post('/api/bot/pair-requests/:id/code', async (c) => {
 });
 
 app.post('/api/bot/pair-requests/:id/status', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
 
   const status = readField(parsed.body, 'status');
@@ -2193,7 +2198,7 @@ app.get('/api/bot/config', async (c) => {
 /* -------------------------------- bot: groups sync -------------------------------- */
 
 app.post('/api/bot/groups/sync', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
 
   const body = parsed.body;
@@ -2289,7 +2294,7 @@ app.post('/api/bot/members/xp', async (c) => {
     return fail(c, 400, 'invalid_request', 'Idempotency-Key wajib diisi.');
   }
 
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -2429,7 +2434,7 @@ app.get('/api/bot/members/top', async (c) => {
 /* -------------------------------- bot: audit -------------------------------- */
 
 app.post('/api/bot/audit', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -2496,7 +2501,7 @@ app.post('/api/bot/audit', async (c) => {
 /* -------------------------------- bot: events -------------------------------- */
 
 app.post('/api/bot/events', async (c) => {
-  const parsed = await readJsonBody(c);
+  const parsed = await readJsonBody(c, BOT_MAX_BODY_BYTES);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
