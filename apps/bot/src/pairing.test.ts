@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pollOnce, startPairingLoop, type PairingDeps } from './pairing';
+import {
+  MAX_PAIRING_FAILURES_PER_REQUEST,
+  pollOnce,
+  startPairingLoop,
+  type PairingDeps
+} from './pairing';
 
 function deps(overrides: Partial<PairingDeps> = {}): PairingDeps & { logs: string[] } {
   const logs: string[] = [];
@@ -105,6 +110,38 @@ describe('startPairingLoop', () => {
         request: { id: 'pr_1', status: 'expired' }
       }));
       expect(result.cancelled).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('backoff eksponensial dan berhenti menembak request yang sama setelah batas kegagalan', async () => {
+    vi.useFakeTimers();
+    try {
+      const callTimes: number[] = [];
+      const d = deps({
+        requestPairingCode: async () => {
+          callTimes.push(Date.now());
+          throw new Error('whatsapp menolak');
+        }
+      });
+      const loop = startPairingLoop(d, 1000);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(callTimes).toHaveLength(MAX_PAIRING_FAILURES_PER_REQUEST);
+      const gaps = callTimes.slice(1).map((t, i) => t - callTimes[i]!);
+      expect(gaps).toEqual([1000, 2000, 4000, 8000]);
+
+      // Delay setelah kegagalan ke-5 = 16s, lalu tick jeda 60s tanpa menembak request.
+      await vi.advanceTimersByTimeAsync(16_000);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(callTimes).toHaveLength(MAX_PAIRING_FAILURES_PER_REQUEST);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(callTimes).toHaveLength(MAX_PAIRING_FAILURES_PER_REQUEST + 1);
+      loop.stop();
     } finally {
       vi.useRealTimers();
     }

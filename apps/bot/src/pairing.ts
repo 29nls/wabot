@@ -35,14 +35,28 @@ export async function pollOnce(deps: PairingDeps): Promise<PollResult> {
   return 'code_sent';
 }
 
+export const MAX_PAIRING_FAILURES_PER_REQUEST = 5;
+const MAX_PAIRING_DELAY_MS = 60_000;
+
 /** Loop berkala; kesalahan dicatat tanpa detail sensitif dan tidak menghentikan loop. */
 export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop: () => void } {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let activeId: string | null = null;
+  let failures = 0;
+  let failedRequestId: string | null = null;
 
   const tracked: PairingDeps = {
     ...deps,
+    claim: async () => {
+      const result = await deps.claim();
+      const id = result.request?.id ?? null;
+      if (id && id !== failedRequestId) {
+        failedRequestId = id;
+        failures = 0;
+      }
+      return result;
+    },
     reportCode: (id, code) => {
       activeId = id;
       return deps.reportCode(id, code);
@@ -76,13 +90,25 @@ export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop:
 
   async function tick(): Promise<void> {
     if (stopped) return;
+    let delay = intervalMs;
     try {
       await checkActive();
-      if (!activeId && !deps.isRegistered()) await pollOnce(tracked);
+      if (!activeId && !deps.isRegistered()) {
+        if (failures >= MAX_PAIRING_FAILURES_PER_REQUEST) {
+          deps.log('batas percobaan pairing tercapai; jeda sebelum mencoba lagi');
+          failures = 0;
+          delay = MAX_PAIRING_DELAY_MS;
+        } else {
+          const result = await pollOnce(tracked);
+          if (result !== 'skipped') failures = 0;
+        }
+      }
     } catch {
+      failures += 1;
+      delay = Math.min(MAX_PAIRING_DELAY_MS, intervalMs * 2 ** (failures - 1));
       deps.log('polling pairing gagal; mencoba lagi');
     }
-    if (!stopped) timer = setTimeout(() => void tick(), intervalMs);
+    if (!stopped) timer = setTimeout(() => void tick(), delay);
   }
 
   timer = setTimeout(() => void tick(), 0);
