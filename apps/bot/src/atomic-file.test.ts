@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readJsonFile, writeAtomic } from './atomic-file';
 
 const dirs: string[] = [];
@@ -36,6 +36,41 @@ describe('writeAtomic', () => {
     await writeAtomic(file, 'baru');
 
     expect(await fs.readFile(file, 'utf8')).toBe('baru');
+  });
+
+  it('berkas hasil memakai mode 0600', async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, 'creds.json');
+
+    await writeAtomic(file, '{}');
+
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it('kegagalan tulis tidak menyisakan berkas tmp', async () => {
+    const dir = await tempDir();
+    const file = path.join(dir, 'creds.json');
+    const realOpen = fs.open.bind(fs);
+    const spy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+        const handle = await realOpen(...args);
+        return {
+          writeFile: async () => {
+            throw new Error('disk penuh (uji)');
+          },
+          sync: async () => undefined,
+          close: () => handle.close()
+        } as unknown as Awaited<ReturnType<typeof fs.open>>;
+      });
+
+    try {
+      await expect(writeAtomic(file, 'x')).rejects.toThrow('disk penuh (uji)');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(await fs.readdir(dir)).toEqual([]);
   });
 });
 
