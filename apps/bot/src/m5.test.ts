@@ -149,6 +149,40 @@ describe('scheduler', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(api.getSchedules.mock.calls.length).toBe(callsBeforeStop);
   });
+
+  it('timeout per kirim: jadwal menggantung tidak memblokir jadwal berikutnya dan maintenance tetap jalan', async () => {
+    const sendMessage = vi.fn(async (jid: string) => {
+      if (jid === 'hang@g.us') await new Promise<undefined>(() => undefined);
+    });
+    const sock = { sendMessage } as unknown as WASocket;
+    const api = {
+      getSchedules: vi.fn(async () => ({
+        schedules: [
+          { id: 'sm_hang', group_jid: 'hang@g.us', message: 'halo', repeat_sec: 0 },
+          { id: 'sm_ok', group_jid: 'ok@g.us', message: 'halo', repeat_sec: 0 }
+        ]
+      })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async () => ({})),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => sock,
+      log: () => undefined,
+      intervalMs: 60_000,
+      sendTimeoutMs: 1000
+    });
+
+    // Tick pertama di 5 detik, timeout kirim pertama di +1 detik;
+    // jadwal kedua dalam tick yang sama harus tetap terkirim.
+    await vi.advanceTimersByTimeAsync(7000);
+    stop();
+
+    expect(api.reportExecuted).toHaveBeenCalledWith('sm_hang', false);
+    expect(api.reportExecuted).toHaveBeenCalledWith('sm_ok', true);
+    expect(api.runMaintenance).toHaveBeenCalledOnce();
+  });
 });
 
 describe('sendSticker', () => {

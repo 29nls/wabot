@@ -202,6 +202,11 @@ function cmdAsk(argv) {
     const now = new Date();
     const deadline = new Date(now.getTime() + DEADLINE_MS).toISOString();
     const id = runId(state);
+    // Beberapa panggilan ask dalam satu run Fase A memakai runId yang sama;
+    // hitung pertanyaan existing berprefix sama agar id unik per pertanyaan.
+    const existingSameRun = state.prior_questions.filter((q) =>
+      q.id.startsWith(`${id}-q`)
+    ).length;
     let added = 0;
     questions.forEach((question, index) => {
       const normalized = String(question).trim();
@@ -211,7 +216,7 @@ function cmdAsk(argv) {
       );
       if (duplicate) return;
       state.prior_questions.push({
-        id: `${id}-q${index + 1}`,
+        id: `${id}-q${existingSameRun + index + 1}`,
         question: normalized,
         asked_at: now.toISOString(),
         deadline,
@@ -255,14 +260,23 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
-    if (!question) {
+    const candidates = state.prior_questions.filter((q) => q.id === argv.id);
+    if (candidates.length === 0) {
       console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
       return;
     }
-    if (question.answered_by !== null && by === 'auto') {
-      console.log(`Pertanyaan ${argv.id} sudah dijawab (${question.answered_by}); tidak ditimpa.`);
-      return;
+    // Id pertanyaan lama bisa duplikat dalam satu batch (ask sebelum perbaikan
+    // unik-id); auto-answer menutup kandidat belum terjawab pertama agar
+    // close berurutan menutup seluruh batch, bukan berhenti di yang pertama.
+    let question = candidates.find((q) => q.answered_by === null);
+    if (!question) {
+      if (by === 'auto') {
+        console.log(
+          `Pertanyaan ${argv.id} sudah dijawab (${candidates[0].answered_by}); tidak ditimpa.`
+        );
+        return;
+      }
+      question = candidates[0];
     }
     question.answered_by = by;
     question.answer = String(argv.answer ?? '').trim() || null;

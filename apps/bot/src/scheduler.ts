@@ -5,11 +5,13 @@ export interface SchedulerDeps {
   sock: () => WASocket | null;
   log: (msg: string) => void;
   intervalMs?: number;
+  sendTimeoutMs?: number;
 }
 
 export function startScheduler(deps: SchedulerDeps): () => void {
   const { api, sock, log } = deps;
   const intervalMs = deps.intervalMs ?? 60_000;
+  const sendTimeoutMs = deps.sendTimeoutMs ?? 15_000;
   let lastMaintenance = 0;
   let stopped = false;
 
@@ -26,9 +28,25 @@ export function startScheduler(deps: SchedulerDeps): () => void {
           // setelah kirim tidak mengirim ulang jadwal yang sama.
           const claim = await api.claimSchedule(s.id);
           if (!claim.claimed) continue;
-          await sck.sendMessage(s.group_jid, { text: s.message });
+          let sendTimer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              sck.sendMessage(s.group_jid, { text: s.message }),
+              new Promise<never>((_resolve, reject) => {
+                sendTimer = setTimeout(
+                  () => reject(new Error('send_timeout')),
+                  sendTimeoutMs
+                );
+              })
+            ]);
+          } finally {
+            if (sendTimer) clearTimeout(sendTimer);
+          }
           await api.reportExecuted(s.id, true);
-        } catch {
+        } catch (error) {
+          if (error instanceof Error && error.message === 'send_timeout') {
+            log(`scheduler: send timeout ${s.id}`);
+          }
           try {
             await api.reportExecuted(s.id, false);
           } catch {
