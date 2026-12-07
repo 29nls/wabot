@@ -719,11 +719,9 @@ app.post('/api/auth/logout', async (c) => {
     return fail(c, 403, 'csrf_failed', 'Token CSRF tidak valid.');
   }
 
+  // Logout biasa hanya menghapus cookie sesi ini; sesi di perangkat lain tetap
+  // berlaku. Pencabutan semua sesi adalah wewenang /api/auth/logout-all.
   clearSessionCookie(c);
-
-  await c.env.DB.prepare('UPDATE bots SET session_version = session_version + 1, updated_at = ?2 WHERE id = ?1')
-    .bind(botId(c.env), Date.now())
-    .run();
 
   return ok(c, { authenticated: false });
 });

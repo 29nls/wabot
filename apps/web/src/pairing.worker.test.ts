@@ -150,30 +150,49 @@ describe('pairing dashboard routes', () => {
     expect(select?.params).toEqual(['pr_1', 'bot_1']);
   });
 
-  it('membatalkan sesi yang sudah disalin setelah logout (cookie lama 401)', async () => {
+  it('logout biasa tidak mencabut sesi lain, logout-all mencabut keduanya', async () => {
     let dbVersion = 0;
     const fake = fakeDb((sql) => {
       if (sql.includes('SELECT session_version FROM bots')) return { session_version: dbVersion };
-      if (sql.includes("UPDATE bots SET session_version")) {
+      if (sql.includes('UPDATE bots SET session_version')) {
         dbVersion += 1;
         return null;
       }
       return null;
     });
 
-    const cookie = await sessionCookie(0);
+    const headers = (cookie: string) => ({
+      ...ORIGIN,
+      'Content-Type': 'application/json',
+      Cookie: cookie,
+      'X-CSRF-Token': CSRF
+    });
+    const cookieA = await sessionCookie(0);
+    const cookieB = await sessionCookie(0);
 
-    const before = await app.request('/api/session', { headers: { Cookie: cookie } }, makeEnv(fake.db));
-    expect(before.status).toBe(200);
-
-    const logout = await app.request('/api/auth/logout', {
-      method: 'POST',
-      headers: { ...ORIGIN, 'Content-Type': 'application/json', Cookie: cookie, 'X-CSRF-Token': CSRF }
-    }, makeEnv(fake.db));
+    const logout = await app.request(
+      '/api/auth/logout',
+      { method: 'POST', headers: headers(cookieA) },
+      makeEnv(fake.db)
+    );
     expect(logout.status).toBe(200);
+    expect(dbVersion).toBe(0);
 
-    const after = await app.request('/api/session', { headers: { Cookie: cookie } }, makeEnv(fake.db));
-    expect(after.status).toBe(401);
+    const other = await app.request('/api/session', { headers: { Cookie: cookieB } }, makeEnv(fake.db));
+    expect(other.status).toBe(200);
+
+    const logoutAll = await app.request(
+      '/api/auth/logout-all',
+      { method: 'POST', headers: headers(cookieB) },
+      makeEnv(fake.db)
+    );
+    expect(logoutAll.status).toBe(200);
+    expect(dbVersion).toBe(1);
+
+    for (const cookie of [cookieA, cookieB]) {
+      const after = await app.request('/api/session', { headers: { Cookie: cookie } }, makeEnv(fake.db));
+      expect(after.status).toBe(401);
+    }
   });
 
   it('logout dari semua perangkat menaikkan session_version dan mencabut cookie lama', async () => {
