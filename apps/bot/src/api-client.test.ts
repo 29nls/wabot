@@ -84,4 +84,62 @@ describe('createBotApiClient', () => {
     expect(url).toBe('https://wabot.example.com/api/bot/pair-requests/pr_1/code');
     expect(body).toEqual({ code: 'ABCDEFGH' });
   });
+
+  it('sendAudit mengirim Idempotency-Key yang sama pada percobaan ulang 5xx', async () => {
+    const keys: Array<string | undefined> = [];
+    const urls: string[] = [];
+    const responses = [
+      jsonResponse(500, { ok: false }),
+      jsonResponse(502, { ok: false }),
+      jsonResponse(200, { ok: true, data: { inserted: 1, duplicate: false } })
+    ];
+
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'uji-bot-key',
+      fetchImpl: (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        urls.push(String(input));
+        keys.push((init?.headers as Record<string, string> | undefined)?.['Idempotency-Key']);
+        return responses.shift() as Response;
+      }) as typeof fetch,
+      sleep: async () => undefined
+    });
+
+    await client.sendAudit(
+      [{ group_jid: '628111-1@g.us', actor_jid: '628111@s.whatsapp.net', action: 'kick' }],
+      'audit-uji-1'
+    );
+
+    expect(urls).toEqual([
+      'https://wabot.example.com/api/bot/audit',
+      'https://wabot.example.com/api/bot/audit',
+      'https://wabot.example.com/api/bot/audit'
+    ]);
+    expect(keys).toEqual(['audit-uji-1', 'audit-uji-1', 'audit-uji-1']);
+  });
+
+  it('sendEvents membuat Idempotency-Key sekali dan memakainya ulang saat retry', async () => {
+    const keys: Array<string | undefined> = [];
+    const responses = [
+      jsonResponse(500, { ok: false }),
+      jsonResponse(200, { ok: true, data: { inserted: 1, duplicate: false } })
+    ];
+
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'uji-bot-key',
+      fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        keys.push((init?.headers as Record<string, string> | undefined)?.['Idempotency-Key']);
+        return responses.shift() as Response;
+      }) as typeof fetch,
+      sleep: async () => undefined
+    });
+
+    await client.sendEvents([{ level: 'info', scope: 'uji', message: 'halo' }]);
+
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[0]).toContain('events-');
+  });
 });

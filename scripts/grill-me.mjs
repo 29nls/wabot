@@ -255,9 +255,14 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
+    // Id pertanyaan bisa duplikat (ask lama menghasilkan -q1 berulang dalam
+    // satu run); close otomatis menargetkan pertanyaan belum terjawab pertama
+    // dengan id itu, supaya kelimanya tetap bisa ditutup berurutan.
+    const question = state.prior_questions.find(
+      (q) => q.id === argv.id && (by !== 'auto' || q.answered_by === null)
+    );
     if (!question) {
-      console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
+      console.log(`Pertanyaan ${argv.id} tidak ditemukan atau sudah terjawab.`);
       return;
     }
     if (question.answered_by !== null && by === 'auto') {

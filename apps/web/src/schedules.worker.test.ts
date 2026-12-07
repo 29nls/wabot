@@ -20,6 +20,7 @@ interface FakeCall {
 
 function scheduleDb(repeatSec = 3600): { db: D1Database; calls: FakeCall[] } {
   const calls: FakeCall[] = [];
+  const claimedKeys = new Set<string>();
 
   function first(sql: string, params: unknown[]): unknown {
     if (sql.includes('SELECT session_version FROM bots')) return { session_version: 0 };
@@ -72,6 +73,14 @@ function scheduleDb(repeatSec = 3600): { db: D1Database; calls: FakeCall[] } {
           return (first(sql, call.params) ?? null) as never;
         },
         async run() {
+          if (sql.includes('INSERT INTO bot_idempotency')) {
+            const key = String(call.params[0] ?? '');
+            if (claimedKeys.has(key)) {
+              return { success: true, meta: { changes: 0 } } as never;
+            }
+            claimedKeys.add(key);
+            return { success: true, meta: { changes: 1 } } as never;
+          }
           return { success: true, meta: { changes: 1 } } as never;
         },
         async all() {
@@ -396,6 +405,96 @@ describe('hardening', () => {
       scheduleDb().db
     );
     expect(response.status).toBe(403);
+  });
+
+  it('menolak audit dan events tanpa Idempotency-Key', async () => {
+    const audit = await jsonRequest(
+      '/api/bot/audit',
+      {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify({
+          entries: [
+            { group_jid: GROUP, actor_jid: '628111@s.whatsapp.net', action: 'kick', target_jid: null, detail: null }
+          ]
+        })
+      },
+      scheduleDb().db
+    );
+    expect(audit.status).toBe(400);
+
+    const events = await jsonRequest(
+      '/api/bot/events',
+      {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify({ entries: [{ level: 'info', scope: 'uji', message: 'halo', meta: null }] })
+      },
+      scheduleDb().db
+    );
+    expect(events.status).toBe(400);
+  });
+
+  it('audit dengan Idempotency-Key sama hanya ter-insert sekali', async () => {
+    const fake = scheduleDb();
+    const init: RequestInit = {
+      method: 'POST',
+      headers: { ...botHeaders(), 'Idempotency-Key': 'audit-uji-1' },
+      body: JSON.stringify({
+        entries: [
+          {
+            group_jid: GROUP,
+            actor_jid: '628111@s.whatsapp.net',
+            action: 'kick',
+            target_jid: '628222@s.whatsapp.net',
+            detail: null
+          }
+        ]
+      })
+    };
+
+    const first = await jsonRequest('/api/bot/audit', init, fake.db);
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as { data: { inserted: number; duplicate: boolean } };
+    expect(firstBody.data).toMatchObject({ inserted: 1, duplicate: false });
+
+    const second = await jsonRequest('/api/bot/audit', init, fake.db);
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as { data: { inserted: number; duplicate: boolean } };
+    expect(secondBody.data).toMatchObject({ inserted: 0, duplicate: true });
+
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT INTO audit_log'))).toHaveLength(1);
+    expect(
+      fake.calls.some(
+        (call) => call.sql.includes('INSERT INTO bot_idempotency') && call.params[0] === 'audit:audit-uji-1'
+      )
+    ).toBe(true);
+  });
+
+  it('events dengan Idempotency-Key sama hanya ter-insert sekali', async () => {
+    const fake = scheduleDb();
+    const init: RequestInit = {
+      method: 'POST',
+      headers: { ...botHeaders(), 'Idempotency-Key': 'events-uji-1' },
+      body: JSON.stringify({ entries: [{ level: 'info', scope: 'uji', message: 'halo', meta: null }] })
+    };
+
+    const first = await jsonRequest('/api/bot/events', init, fake.db);
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as { data: { inserted: number; duplicate: boolean } };
+    expect(firstBody.data).toMatchObject({ inserted: 1, duplicate: false });
+
+    const second = await jsonRequest('/api/bot/events', init, fake.db);
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as { data: { inserted: number; duplicate: boolean } };
+    expect(secondBody.data).toMatchObject({ inserted: 0, duplicate: true });
+
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT INTO events'))).toHaveLength(1);
+    expect(
+      fake.calls.some(
+        (call) => call.sql.includes('INSERT INTO bot_idempotency') && call.params[0] === 'events:events-uji-1'
+      )
+    ).toBe(true);
   });
 
   it('mencatat penolakan Bearer dengan key termask', async () => {

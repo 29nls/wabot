@@ -2429,6 +2429,11 @@ app.get('/api/bot/members/top', async (c) => {
 /* -------------------------------- bot: audit -------------------------------- */
 
 app.post('/api/bot/audit', async (c) => {
+  const idempotencyKey = c.req.header('Idempotency-Key');
+  if (!idempotencyKey || idempotencyKey.length > 128) {
+    return fail(c, 400, 'invalid_request', 'Idempotency-Key wajib diisi.');
+  }
+
   const parsed = await readJsonBody(c);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
@@ -2450,7 +2455,13 @@ app.post('/api/bot/audit', async (c) => {
 
   const bot = botId(c.env);
   const now = Date.now();
-  let count = 0;
+  const rows: Array<{
+    group_jid: string;
+    actor_jid: string;
+    action: string;
+    target_jid: string | null;
+    detail: string | null;
+  }> = [];
   for (const item of entriesRaw) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
       return fail(c, 400, 'invalid_request', 'Entri audit tidak valid.');
@@ -2481,21 +2492,52 @@ app.post('/api/bot/audit', async (c) => {
     const targetJid = typeof record.target_jid === 'string' ? record.target_jid : null;
     const detail = typeof record.detail === 'string' ? record.detail.slice(0, 2000) : null;
 
-    await c.env.DB.prepare(
-      `INSERT INTO audit_log (id, group_jid, actor_jid, action, target_jid, detail, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
-    )
-      .bind(`au_${randomToken(12)}`, groupJid, actorJid, action, targetJid, detail, now)
-      .run();
-    count += 1;
+    rows.push({ group_jid: groupJid, actor_jid: actorJid, action, target_jid: targetJid, detail });
   }
 
-  return ok(c, { inserted: count });
+  // Idempotensi seperti XP: klaim namespaced yang menang pemilik batch;
+  // penolakan di atas (validasi) tidak mengklaim kunci.
+  const claimKey = `audit:${idempotencyKey}`;
+  const claim = await c.env.DB.prepare(
+    `INSERT INTO bot_idempotency (key, bot_id, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(key) DO NOTHING`
+  )
+    .bind(claimKey, bot, now, now + 24 * 60 * 60 * 1000)
+    .run();
+  if ((claim.meta.changes ?? 0) === 0) {
+    return ok(c, { inserted: 0, duplicate: true });
+  }
+
+  try {
+    await c.env.DB.batch(
+      rows.map((row) =>
+        c.env.DB.prepare(
+          `INSERT INTO audit_log (id, group_jid, actor_jid, action, target_jid, detail, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+        ).bind(`au_${randomToken(12)}`, row.group_jid, row.actor_jid, row.action, row.target_jid, row.detail, now)
+      )
+    );
+  } catch (error) {
+    // Batch gagal: lepas klaim supaya retry dengan key sama bisa mencoba lagi.
+    await c.env.DB.prepare('DELETE FROM bot_idempotency WHERE key = ?1 AND bot_id = ?2')
+      .bind(claimKey, bot)
+      .run()
+      .catch(() => undefined);
+    throw error;
+  }
+
+  return ok(c, { inserted: rows.length, duplicate: false });
 });
 
 /* -------------------------------- bot: events -------------------------------- */
 
 app.post('/api/bot/events', async (c) => {
+  const idempotencyKey = c.req.header('Idempotency-Key');
+  if (!idempotencyKey || idempotencyKey.length > 128) {
+    return fail(c, 400, 'invalid_request', 'Idempotency-Key wajib diisi.');
+  }
+
   const parsed = await readJsonBody(c);
   if (!parsed.ok) return parsed.response;
   const body = parsed.body;
@@ -2518,7 +2560,7 @@ app.post('/api/bot/events', async (c) => {
   const bot = botId(c.env);
   const now = Date.now();
   const levels = new Set(['debug', 'info', 'warn', 'error']);
-  let count = 0;
+  const rows: Array<{ level: string; scope: string; message: string; meta: string | null }> = [];
   for (const item of entriesRaw) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
       return fail(c, 400, 'invalid_request', 'Entri event tidak valid.');
@@ -2543,16 +2585,42 @@ app.post('/api/bot/events', async (c) => {
     }
     const meta = typeof record.meta === 'string' ? record.meta.slice(0, 2000) : null;
 
-    await c.env.DB.prepare(
-      `INSERT INTO events (id, bot_id, level, scope, message, meta, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
-    )
-      .bind(`ev_${randomToken(12)}`, bot, level, scope, message, meta, now)
-      .run();
-    count += 1;
+    rows.push({ level, scope, message, meta });
   }
 
-  return ok(c, { inserted: count });
+  // Idempotensi seperti XP: klaim namespaced yang menang pemilik batch;
+  // penolakan di atas (validasi) tidak mengklaim kunci.
+  const claimKey = `events:${idempotencyKey}`;
+  const claim = await c.env.DB.prepare(
+    `INSERT INTO bot_idempotency (key, bot_id, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(key) DO NOTHING`
+  )
+    .bind(claimKey, bot, now, now + 24 * 60 * 60 * 1000)
+    .run();
+  if ((claim.meta.changes ?? 0) === 0) {
+    return ok(c, { inserted: 0, duplicate: true });
+  }
+
+  try {
+    await c.env.DB.batch(
+      rows.map((row) =>
+        c.env.DB.prepare(
+          `INSERT INTO events (id, bot_id, level, scope, message, meta, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+        ).bind(`ev_${randomToken(12)}`, bot, row.level, row.scope, row.message, row.meta, now)
+      )
+    );
+  } catch (error) {
+    // Batch gagal: lepas klaim supaya retry dengan key sama bisa mencoba lagi.
+    await c.env.DB.prepare('DELETE FROM bot_idempotency WHERE key = ?1 AND bot_id = ?2')
+      .bind(claimKey, bot)
+      .run()
+      .catch(() => undefined);
+    throw error;
+  }
+
+  return ok(c, { inserted: rows.length, duplicate: false });
 });
 
 app.notFound(async (c) => {
