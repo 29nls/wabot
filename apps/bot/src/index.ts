@@ -5,6 +5,7 @@ import pino from 'pino';
 import { createBotApiClient } from './api-client';
 import { backoffDelay } from './backoff';
 import { useAtomicAuthState } from './auth-state';
+import { acquireAuthLock } from './auth-lock';
 import { deleteAuthDir } from './atomic-file';
 import { readEnv } from './env';
 import { startPairingLoop } from './pairing';
@@ -89,6 +90,20 @@ function parseAllowlist(raw: string): string[] {
 
 async function main(): Promise<void> {
   const env = readEnv(process.env);
+  // Satu proses per authDir: dua instans (systemd + dev manual) dengan creds
+  // yang sama akan saling menimpa creds.json/keys.json karena serialisasi
+  // persist hanya berlaku dalam satu proses. Lock dilepas saat berhenti
+  // normal (sinyal SIGTERM/SIGINT dari systemd) dan pada exit apa pun.
+  const authLock = await acquireAuthLock(env.authDir);
+  const stopOnSignal = (): void => {
+    void authLock
+      .release()
+      .catch(() => undefined)
+      .finally(() => process.exit(0));
+  };
+  process.once('SIGTERM', stopOnSignal);
+  process.once('SIGINT', stopOnSignal);
+  process.once('exit', () => authLock.releaseSync());
   const api = createBotApiClient({ baseUrl: env.apiUrl, apiKey: env.apiKey });
   const configCache = new ConfigCache<BotConfig>(
     () => api.getConfig() as Promise<BotConfig>,
