@@ -12,8 +12,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   const intervalMs = deps.intervalMs ?? 60_000;
   let lastMaintenance = 0;
   let stopped = false;
+  let tickRunning = false;
 
-  async function tick(): Promise<void> {
+  async function runTick(): Promise<void> {
     if (stopped) return;
     try {
       const data = await api.getSchedules();
@@ -49,6 +50,18 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  // Single-flight: tick yang tumpang tindih dilewati; tick berikutnya
+  // mengambil jadwal yang belum terproses. Sama seperti flushingXp.
+  async function tick(): Promise<void> {
+    if (tickRunning) return;
+    tickRunning = true;
+    try {
+      await runTick();
+    } finally {
+      tickRunning = false;
     }
   }
 

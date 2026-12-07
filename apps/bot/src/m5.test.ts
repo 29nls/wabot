@@ -149,6 +149,39 @@ describe('scheduler', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(api.getSchedules.mock.calls.length).toBe(callsBeforeStop);
   });
+
+  it('single-flight: tick yang tumpang tindih dilewati', async () => {
+    let release: ((v: { schedules: never[] }) => void) | undefined;
+    const hanging = new Promise<{ schedules: never[] }>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const api = {
+      getSchedules: vi.fn(async () => {
+        calls += 1;
+        return calls === 1 ? hanging : { schedules: [] };
+      }),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async () => ({})),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => null,
+      log: () => undefined,
+      intervalMs: 1000
+    });
+
+    // Tick pertama menggantung di getSchedules; interval berikutnya
+    // (termasuk firstTick) harus dilewati, bukan memulai tick kedua.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(api.getSchedules).toHaveBeenCalledTimes(1);
+
+    release?.({ schedules: [] });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.getSchedules.mock.calls.length).toBeGreaterThan(1);
+    stop();
+  });
 });
 
 describe('sendSticker', () => {
