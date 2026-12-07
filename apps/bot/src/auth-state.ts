@@ -6,11 +6,24 @@ import { writeAtomic } from './atomic-file';
 type StoredKeys = Record<string, Record<string, unknown>>;
 
 async function readStored<T>(file: string, fallback: () => T): Promise<T> {
+  let text: string;
   try {
-    const text = await fs.readFile(file, 'utf8');
+    text = await fs.readFile(file, 'utf8');
+  } catch (error) {
+    // Hanya berkas yang memang belum ada yang boleh memakai fallback.
+    // Error lain (permission, direktori, korup) harus gagal keras: menimpa
+    // kredensial lama dengan creds baru akan menghilangkan sesi terdaftar
+    // secara senyap dan memicu loop pairing ulang.
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback();
+    throw error;
+  }
+  try {
     return JSON.parse(text, BufferJSON.reviver) as T;
   } catch {
-    return fallback();
+    // Jangan teruskan SyntaxError mentah: pesannya bisa memuat cuplikan isi
+    // berkas. Lempar pesan generik berisi nama berkas saja; berkas asli
+    // tidak diubah sehingga bisa diperbaiki manual.
+    throw new Error(`Isi berkas auth-state korup, perbaiki manual: ${path.basename(file)}`);
   }
 }
 
