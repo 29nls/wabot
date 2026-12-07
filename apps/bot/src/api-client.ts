@@ -161,6 +161,28 @@ export function createBotApiClient(options: BotApiClientOptions) {
       return get(`/api/bot/config${query}`);
     },
 
+    async getMemberLevel(
+      groupJid: string,
+      userJid: string
+    ): Promise<{ member: { user_jid: string; push_name: string | null; xp: number; level: number; message_count: number } | null }> {
+      return get(
+        `/api/bot/members/level?group_jid=${encodeURIComponent(groupJid)}&user_jid=${encodeURIComponent(userJid)}`
+      ) as Promise<{
+        member: { user_jid: string; push_name: string | null; xp: number; level: number; message_count: number } | null;
+      }>;
+    },
+
+    async getTopMembers(
+      groupJid: string,
+      limit = 5
+    ): Promise<{ members: Array<{ user_jid: string; push_name: string | null; xp: number; level: number; message_count: number }> }> {
+      return get(
+        `/api/bot/members/top?group_jid=${encodeURIComponent(groupJid)}&limit=${encodeURIComponent(String(limit))}`
+      ) as Promise<{
+        members: Array<{ user_jid: string; push_name: string | null; xp: number; level: number; message_count: number }>;
+      }>;
+    },
+
     async syncGroups(
       groups: Array<{ jid: string; name: string; member_count?: number; owner_jid?: string | null }>,
       complete = false

@@ -8,7 +8,7 @@ import { useAtomicAuthState } from './auth-state';
 import { deleteAuthDir } from './atomic-file';
 import { readEnv } from './env';
 import { startPairingLoop } from './pairing';
-import { parseCommand, type ParsedCommand } from './commands';
+import { parseCommand, COMMAND_NAMES, type ParsedCommand } from './commands';
 import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { startGame, answerGame } from './games';
@@ -18,6 +18,7 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
+import { isParticipantAdmin, isBotAdmin } from './admin';
 
 interface GroupSettings {
   prefix: string;
@@ -260,6 +261,105 @@ async function main(): Promise<void> {
             .catch(() => log('gagal mengirim XP game'));
         }
       }
+    }
+
+    if (command.name === 'ping') {
+      await sock.sendMessage(jid, { text: 'pong' });
+      return;
+    }
+
+    if (command.name === 'menu') {
+      await sock.sendMessage(jid, { text: `Perintah: ${COMMAND_NAMES.join(', ')}` });
+      return;
+    }
+
+    if (command.name === 'id') {
+      await sock.sendMessage(jid, {
+        text: `Grup: ${jid}\nPengirim: ${msg.key.participant ?? 'unknown'}`
+      });
+      return;
+    }
+
+    if (command.name === 'level') {
+      const userJid = msg.key.participant;
+      if (!userJid) return;
+      try {
+        const data = (await api.getMemberLevel(jid, userJid)) as {
+          member: { xp: number; level: number; message_count: number } | null;
+        };
+        if (!data.member) {
+          await sock.sendMessage(jid, { text: 'Belum ada data level.' });
+          return;
+        }
+        await sock.sendMessage(jid, {
+          text: `Level ${data.member.level} • XP ${data.member.xp} • ${data.member.message_count} pesan`
+        });
+      } catch {
+        await sock.sendMessage(jid, { text: 'Gagal mengambil level.' });
+      }
+      return;
+    }
+
+    if (command.name === 'top') {
+      try {
+        const data = (await api.getTopMembers(jid, 5)) as {
+          members: Array<{ push_name: string | null; user_jid: string; xp: number; level: number }>;
+        };
+        if (!data.members.length) {
+          await sock.sendMessage(jid, { text: 'Belum ada data.' });
+          return;
+        }
+        const lines = data.members.map(
+          (m, i) => `${i + 1}. ${m.push_name ?? m.user_jid.split('@')[0]} — Lv${m.level} (${m.xp} XP)`
+        );
+        await sock.sendMessage(jid, { text: `Top 5:\n${lines.join('\n')}` });
+      } catch {
+        await sock.sendMessage(jid, { text: 'Gagal mengambil leaderboard.' });
+      }
+      return;
+    }
+
+    if (command.name === 'kick') {
+      let target: string | null = null;
+      const ctx = msg.message?.extendedTextMessage?.contextInfo;
+      if (ctx?.participant) target = ctx.participant;
+      if (!target) {
+        const token = command.args.find((a) => /^@?\d{5,}$/.test(a) || a.includes('@'));
+        if (token) {
+          const digits = token.replace(/^@/, '').split('@')[0];
+          if (/^\d{5,}$/.test(digits)) target = `${digits}@s.whatsapp.net`;
+        }
+      }
+      if (!target) {
+        await sock.sendMessage(jid, { text: 'Balas pesan target atau sebut @nomor.' });
+        return;
+      }
+      let metadata: { participants?: Array<{ id: string; admin?: 'admin' | 'superadmin' | null }> } | null = null;
+      try {
+        metadata = (await sock.groupMetadata(jid)) as unknown as typeof metadata;
+      } catch {
+        metadata = null;
+      }
+      const sender = msg.key.participant ?? '';
+      if (!sender || !metadata || !isParticipantAdmin(metadata as never, sender)) {
+        await sock.sendMessage(jid, { text: 'Hanya admin yang bisa kick.' });
+        return;
+      }
+      const botJid = sock.user?.id ?? '';
+      if (!botJid || !isBotAdmin(metadata as never, botJid)) {
+        await sock.sendMessage(jid, { text: 'Bot harus jadi admin untuk kick.' });
+        return;
+      }
+      try {
+        await sock.groupParticipantsUpdate(jid, [target], 'remove');
+        await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` });
+        void api
+          .sendAudit([{ group_jid: jid, actor_jid: sender, action: 'kick', target_jid: target, detail: null }])
+          .catch(() => undefined);
+      } catch {
+        await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' });
+      }
+      return;
     }
   }
 

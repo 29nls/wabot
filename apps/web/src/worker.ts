@@ -2136,27 +2136,54 @@ app.get('/api/bot/config', async (c) => {
     .bind(botId(c.env))
     .all<{ jid: string; name: string; member_count: number; is_active: number }>();
 
+  const groupJids = (groups.results ?? []).map((g) => g.jid);
+  const settingsCols = Object.keys(DEFAULT_GROUP_SETTINGS).join(', ');
+  const settingsRows =
+    groupJids.length === 0
+      ? { results: [] as Array<Record<string, unknown>> }
+      : await c.env.DB.prepare(
+          `SELECT group_jid, ${settingsCols} FROM group_settings WHERE group_jid IN (${groupJids
+            .map((_, i) => `?${i + 1}`)
+            .join(', ')})`
+        )
+          .bind(...groupJids)
+          .all<Record<string, unknown>>();
+  const settingsByGroup = new Map(
+    (settingsRows.results ?? []).map((row) => [String(row.group_jid), row])
+  );
+
+  const commandsRows =
+    groupJids.length === 0
+      ? { results: [] as Array<{ group_jid: string; trigger: string; response: string; enabled: number }> }
+      : await c.env.DB.prepare(
+          `SELECT group_jid, trigger, response, enabled FROM commands WHERE group_jid IN (${groupJids
+            .map((_, i) => `?${i + 1}`)
+            .join(', ')})`
+        )
+          .bind(...groupJids)
+          .all<{ group_jid: string; trigger: string; response: string; enabled: number }>();
+  const commandsByGroup = new Map<string, Array<{ trigger: string; response: string; enabled: number }>>();
+  for (const row of commandsRows.results ?? []) {
+    const list = commandsByGroup.get(row.group_jid) ?? [];
+    list.push({ trigger: row.trigger, response: row.response, enabled: row.enabled });
+    commandsByGroup.set(row.group_jid, list);
+  }
+
   const resultGroups: unknown[] = [];
   for (const group of groups.results ?? []) {
-    const settings = await c.env.DB.prepare(
-      `SELECT ${Object.keys(DEFAULT_GROUP_SETTINGS).join(', ')} FROM group_settings WHERE group_jid = ?1`
-    )
-      .bind(group.jid)
-      .first<GroupSettings>();
-
-    const commands = await c.env.DB.prepare(
-      `SELECT trigger, response, enabled FROM commands WHERE group_jid = ?1`
-    )
-      .bind(group.jid)
-      .all<{ trigger: string; response: string; enabled: number }>();
-
+    const settingsRow = settingsByGroup.get(group.jid);
+    const settings = settingsRow
+      ? Object.fromEntries(
+          Object.keys(DEFAULT_GROUP_SETTINGS).map((key) => [key, settingsRow[key]])
+        )
+      : DEFAULT_GROUP_SETTINGS;
     resultGroups.push({
       jid: group.jid,
       name: group.name,
       member_count: group.member_count,
       is_active: group.is_active,
-      settings: settings ?? DEFAULT_GROUP_SETTINGS,
-      commands: commands.results ?? []
+      settings,
+      commands: commandsByGroup.get(group.jid) ?? []
     });
   }
 
@@ -2363,6 +2390,40 @@ app.post('/api/bot/members/xp', async (c) => {
   );
 
   return ok(c, { applied: true, duplicate: false, count: updates.length });
+});
+
+/* -------------------------------- bot: members level/top -------------------------------- */
+
+app.get('/api/bot/members/level', async (c) => {
+  const groupJid = c.req.query('group_jid');
+  const userJid = c.req.query('user_jid');
+  if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
+    return fail(c, 400, 'invalid_request', 'group_jid tidak valid.');
+  }
+  if (typeof userJid !== 'string' || !userJid.includes('@')) {
+    return fail(c, 400, 'invalid_request', 'user_jid tidak valid.');
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT user_jid, push_name, xp, level, message_count FROM members WHERE group_jid = ?1 AND user_jid = ?2`
+  )
+    .bind(groupJid, userJid)
+    .first<{ user_jid: string; push_name: string | null; xp: number; level: number; message_count: number }>();
+  return ok(c, { member: row ?? null });
+});
+
+app.get('/api/bot/members/top', async (c) => {
+  const groupJid = c.req.query('group_jid');
+  if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
+    return fail(c, 400, 'invalid_request', 'group_jid tidak valid.');
+  }
+  const limitRaw = Number(c.req.query('limit') ?? 5);
+  const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.trunc(limitRaw), 1), 10) : 5;
+  const rows = await c.env.DB.prepare(
+    `SELECT user_jid, push_name, xp, level, message_count FROM members WHERE group_jid = ?1 ORDER BY xp DESC, level DESC LIMIT ?2`
+  )
+    .bind(groupJid, limit)
+    .all<{ user_jid: string; push_name: string | null; xp: number; level: number; message_count: number }>();
+  return ok(c, { members: rows.results ?? [] });
 });
 
 /* -------------------------------- bot: audit -------------------------------- */
