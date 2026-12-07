@@ -43,7 +43,11 @@ describe('session signing', () => {
 
   it('rejects a tampered token', async () => {
     const token = await signSession(session(), 'secret-yang-cukup-panjang');
-    const tampered = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
+    // Tamper karakter kedua dari akhir, bukan terakhir: base64url tanpa
+    // padding pada 32 byte HMAC membuat karakter terakhir hanya memuat
+    // 4 bit signifikan, sehingga menggantinya kadang tidak mengubah byte
+    // hasil decode dan token tetap valid (flaky).
+    const tampered = `${token.slice(0, -2)}${token.charAt(token.length - 2) === 'a' ? 'b' : 'a'}${token.slice(-1)}`;
 
     expect(await verifySession(tampered, 'secret-yang-cukup-panjang')).toBeNull();
   });
