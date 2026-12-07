@@ -255,7 +255,11 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
+    // ID pertanyaan bisa duplikat dalam satu batch (bug generasi ask); tutup
+    // yang pertama masih belum terjawab, bukan yang pertama secara keseluruhan.
+    const question =
+      state.prior_questions.find((q) => q.id === argv.id && q.answered_by === null) ??
+      state.prior_questions.find((q) => q.id === argv.id);
     if (!question) {
       console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
       return;
