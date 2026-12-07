@@ -16,6 +16,27 @@ export function isBotAdmin(metadata: GroupMetadata, botJid: string): boolean {
   return isParticipantAdmin(metadata, botJid);
 }
 
+export interface ParticipantUpdateResult {
+  status: string;
+  jid?: string;
+}
+
+/**
+ * Baileys melaporkan kegagalan per-peserta lewat status respons
+ * (groups.js: status = p.attrs.error || '200'), bukan throw.
+ * Hanya status '200' untuk target yang dihitung sukses; hasil
+ * null/kosong dianggap gagal agar pengumuman & audit tidak berbohong.
+ */
+export function participantUpdateSucceeded(
+  results: ParticipantUpdateResult[] | null | undefined,
+  targetJid: string
+): boolean {
+  if (!results || results.length === 0) return false;
+  const matched = results.filter((r) => !r.jid || r.jid === targetJid);
+  if (matched.length === 0) return false;
+  return matched.every((r) => r.status === '200');
+}
+
 export class AdminCache {
   private readonly cache = new Map<string, { metadata: GroupMetadata; expiresAt: number }>();
 
