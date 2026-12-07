@@ -54,6 +54,21 @@ const BOT_LIMIT = 120;
 const BOT_WINDOW_MS = 60 * 1000;
 const BOT_ERROR_CODES = ['code_expired', 'code_invalid', 'logged_out', 'timeout'] as const;
 const SCHEDULE_CLAIM_LEASE_MS = 5 * 60 * 1000;
+// Nama perintah bawaan bot (handleCommand di apps/bot): custom command
+// diperiksa bot sebelum builtin, jadi trigger custom tidak boleh memakai
+// nama ini di jalur tulis mana pun (POST/PATCH) atau builtin terhijack.
+const BUILTIN_COMMANDS = new Set([
+  'poll',
+  'sticker',
+  'tebak',
+  'jawab',
+  'ping',
+  'menu',
+  'id',
+  'level',
+  'top',
+  'kick'
+]);
 const encoder = new TextEncoder();
 
 const securityHeaders = {
@@ -1322,6 +1337,9 @@ app.post('/api/groups/:jid/commands', async (c) => {
   if (typeof trigger !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(trigger)) {
     return fail(c, 400, 'invalid_request', 'trigger tidak valid.');
   }
+  if (BUILTIN_COMMANDS.has(trigger.toLowerCase())) {
+    return fail(c, 400, 'invalid_request', 'Trigger adalah nama perintah bawaan.');
+  }
   if (typeof responseText !== 'string' || responseText.length === 0 || responseText.length > 1000) {
     return fail(c, 400, 'invalid_request', 'response maksimal 1000 karakter.');
   }
@@ -1373,6 +1391,9 @@ app.patch('/api/commands/:id', async (c) => {
     if (typeof record.trigger !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(record.trigger)) {
       return fail(c, 400, 'invalid_request', 'trigger tidak valid.');
     }
+    if (BUILTIN_COMMANDS.has(record.trigger.toLowerCase())) {
+      return fail(c, 400, 'invalid_request', 'Trigger adalah nama perintah bawaan.');
+    }
     patch.trigger = record.trigger.toLowerCase();
   }
   if (record.response !== undefined) {
@@ -1396,11 +1417,15 @@ app.patch('/api/commands/:id', async (c) => {
   const columns = Object.keys(patch);
   const assignments = columns.map((column, index) => `${column} = ?${index + 2}`).join(', ');
   const values = Object.values(patch);
-  await c.env.DB.prepare(
-    `UPDATE commands SET ${assignments}, updated_at = ?${columns.length + 2} WHERE id = ?1`
-  )
-    .bind(id, ...values, now)
-    .run();
+  try {
+    await c.env.DB.prepare(
+      `UPDATE commands SET ${assignments}, updated_at = ?${columns.length + 2} WHERE id = ?1`
+    )
+      .bind(id, ...values, now)
+      .run();
+  } catch {
+    return fail(c, 409, 'duplicate_trigger', 'Trigger sudah ada di grup ini.');
+  }
 
   return ok(c, { id, ...patch });
 });
