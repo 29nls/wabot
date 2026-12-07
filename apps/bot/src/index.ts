@@ -18,7 +18,7 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
-import { isParticipantAdmin, isBotAdmin } from './admin';
+import { isParticipantAdmin, isBotAdmin, resolveKickTarget } from './admin';
 
 interface GroupSettings {
   prefix: string;
@@ -320,21 +320,12 @@ async function main(): Promise<void> {
     }
 
     if (command.name === 'kick') {
-      let target: string | null = null;
       const ctx = msg.message?.extendedTextMessage?.contextInfo;
-      if (ctx?.participant) target = ctx.participant;
-      if (!target) {
-        const token = command.args.find((a) => /^@?\d{5,}$/.test(a) || a.includes('@'));
-        if (token) {
-          const digits = token.replace(/^@/, '').split('@')[0];
-          if (/^\d{5,}$/.test(digits)) target = `${digits}@s.whatsapp.net`;
-        }
-      }
-      if (!target) {
-        await sock.sendMessage(jid, { text: 'Balas pesan target atau sebut @nomor.' });
-        return;
-      }
-      let metadata: { participants?: Array<{ id: string; admin?: 'admin' | 'superadmin' | null }> } | null = null;
+      let metadata: {
+        participants?: Array<{ id: string; admin?: 'admin' | 'superadmin' | null }>;
+        owner?: string;
+        ownerPn?: string;
+      } | null = null;
       try {
         metadata = (await sock.groupMetadata(jid)) as unknown as typeof metadata;
       } catch {
@@ -350,6 +341,31 @@ async function main(): Promise<void> {
         await sock.sendMessage(jid, { text: 'Bot harus jadi admin untuk kick.' });
         return;
       }
+      const resolved = resolveKickTarget({
+        quotedParticipant: ctx?.participant ?? null,
+        mentionedJid: ctx?.mentionedJid ?? null,
+        argTokens: command.args,
+        metadata,
+        senderJid: sender,
+        botJid
+      });
+      if (!resolved.target) {
+        const text =
+          resolved.rejection === 'not_member'
+            ? 'Target bukan anggota grup ini.'
+            : resolved.rejection === 'invalid'
+              ? 'Target tidak valid. Balas pesan anggota atau sebut @nomor anggota.'
+              : resolved.rejection === 'self'
+                ? 'Tidak bisa kick diri sendiri.'
+                : resolved.rejection === 'bot'
+                  ? 'Tidak bisa kick bot.'
+                  : resolved.rejection === 'owner'
+                    ? 'Tidak bisa kick pembuat grup.'
+                    : 'Balas pesan target atau sebut @nomor.';
+        await sock.sendMessage(jid, { text });
+        return;
+      }
+      const target = resolved.target;
       try {
         await sock.groupParticipantsUpdate(jid, [target], 'remove');
         await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` });
