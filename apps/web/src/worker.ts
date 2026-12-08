@@ -930,12 +930,17 @@ app.post('/api/pair-requests/:id/cancel', async (c) => {
   }
 
   const now = Date.now();
-  await c.env.DB.prepare(
+  const updated = await c.env.DB.prepare(
     `UPDATE pair_requests SET status = 'cancelled', code = NULL, completed_at = ?2
-     WHERE id = ?1 AND status IN ('pending','dispatched','code_ready')`
+     WHERE id = ?1 AND status IN ('pending','dispatched','code_ready')
+     RETURNING id`
   )
     .bind(row.id, now)
-    .run();
+    .first<{ id: string }>();
+
+  if (!updated) {
+    return fail(c, 409, 'invalid_transition', 'Permintaan berubah sebelum dibatalkan.');
+  }
 
   await c.env.DB.prepare(
     `UPDATE bots SET status = 'unpaired', updated_at = ?2
@@ -2081,16 +2086,22 @@ app.post('/api/bot/pair-requests/:id/status', async (c) => {
       return fail(c, 400, 'invalid_request', 'phone_jid tidak valid.');
     }
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `UPDATE pair_requests SET status = 'connected', code = NULL, completed_at = ?2
-         WHERE id = ?1 AND status = 'code_ready'`
-      ).bind(row.id, now),
-      c.env.DB.prepare(
-        `UPDATE bots SET status = 'connected', phone_jid = ?2, paired_at = ?3, updated_at = ?3
-         WHERE id = ?1`
-      ).bind(row.bot_id, phoneJid, now)
-    ]);
+    const updated = await c.env.DB.prepare(
+      `UPDATE pair_requests SET status = 'connected', code = NULL, completed_at = ?2
+       WHERE id = ?1 AND status = 'code_ready'
+       RETURNING id`
+    )
+      .bind(row.id, now)
+      .first<{ id: string }>();
+
+    if (!updated) {
+      return fail(c, 409, 'invalid_transition', 'Permintaan berubah sebelum status tersimpan.');
+    }
+
+    await c.env.DB.prepare(
+      `UPDATE bots SET status = 'connected', phone_jid = ?2, paired_at = ?3, updated_at = ?3
+       WHERE id = ?1`
+    ).bind(row.bot_id, phoneJid, now).run();
 
     return ok(c, { id: row.id, status: 'connected' as PairStatus });
   }
@@ -2101,15 +2112,21 @@ app.post('/api/bot/pair-requests/:id/status', async (c) => {
       ? errorCode
       : 'code_invalid';
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE pair_requests SET status = 'failed', code = NULL, error_code = ?2, completed_at = ?3
-       WHERE id = ?1 AND status = 'code_ready'`
-    ).bind(row.id, normalizedError, now),
-    c.env.DB.prepare(
-      `UPDATE bots SET status = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'pairing'`
-    ).bind(row.bot_id, normalizedError === 'logged_out' ? 'logged_out' : 'unpaired', now)
-  ]);
+  const updated = await c.env.DB.prepare(
+    `UPDATE pair_requests SET status = 'failed', code = NULL, error_code = ?2, completed_at = ?3
+     WHERE id = ?1 AND status = 'code_ready'
+     RETURNING id`
+  )
+    .bind(row.id, normalizedError, now)
+    .first<{ id: string }>();
+
+  if (!updated) {
+    return fail(c, 409, 'invalid_transition', 'Permintaan berubah sebelum status tersimpan.');
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE bots SET status = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'pairing'`
+  ).bind(row.bot_id, normalizedError === 'logged_out' ? 'logged_out' : 'unpaired', now).run();
 
   return ok(c, { id: row.id, status: 'failed' as PairStatus, error_code: normalizedError });
 });
