@@ -18,7 +18,7 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
-import { isParticipantAdmin, isBotAdmin } from './admin';
+import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded } from './admin';
 
 interface GroupSettings {
   prefix: string;
@@ -416,14 +416,24 @@ async function main(): Promise<void> {
       );
       if (decision !== 'none') {
         await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
+        let kickSucceeded = decision !== 'kick';
         if (decision === 'kick' && sender) {
-          await sock.groupParticipantsUpdate(jid, [sender], 'remove').catch(() => undefined);
+          try {
+            const result = await sock.groupParticipantsUpdate(jid, [sender], 'remove');
+            kickSucceeded = participantUpdateSucceeded(result, sender);
+          } catch {
+            kickSucceeded = false;
+          }
+        } else if (decision === 'kick') {
+          kickSucceeded = false;
         }
         await sock
           .sendMessage(jid, {
             text:
               decision === 'kick'
-                ? 'Tautan terlarang. Anggota dikeluarkan dari grup.'
+                ? kickSucceeded
+                  ? 'Tautan terlarang. Anggota dikeluarkan dari grup.'
+                  : 'Tautan terlarang. Gagal mengeluarkan anggota.'
                 : 'Tautan terlarang di grup ini.'
           })
           .catch(() => undefined);
@@ -432,7 +442,12 @@ async function main(): Promise<void> {
             {
               group_jid: jid,
               actor_jid: sender || 'unknown',
-              action: decision === 'kick' ? 'antilink_kick' : 'antilink_delete',
+              action:
+                decision === 'kick'
+                  ? kickSucceeded
+                    ? 'antilink_kick'
+                    : 'antilink_kick_failed'
+                  : 'antilink_delete',
               target_jid: sender || null,
               detail: null
             }
