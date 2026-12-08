@@ -44,7 +44,10 @@ interface GroupConfig {
   is_active: number;
   settings: GroupSettings;
   commands: Array<{ trigger: string; response: string; enabled: number }>;
+  mutes?: Array<{ user_jid: string; until_at: number }>;
 }
+
+const MUTE_DURATION_MS = 10 * 60_000;
 
 interface BotConfig {
   now: number;
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
   );
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
+  const localMutes = new Map<string, number>();
   let flushingXp = false;
   let reconnectAttempt = 0;
   let stopped = false;
@@ -114,6 +118,14 @@ async function main(): Promise<void> {
     );
     spamTrackers.set(key, tracker);
     return tracker;
+  }
+
+  function isMuted(group: GroupConfig, sender: string): boolean {
+    const now = Date.now();
+    if ((localMutes.get(`${group.jid}|${sender}`) ?? 0) > now) return true;
+    return (group.mutes ?? []).some(
+      (mute) => mute.user_jid === sender && mute.until_at > now
+    );
   }
 
   async function flushXp(): Promise<void> {
@@ -384,14 +396,30 @@ async function main(): Promise<void> {
     if (!group || !group.is_active) return;
     const settings = group.settings;
 
+    if (settings.anti_spam_enabled && sender && isMuted(group, sender)) {
+      await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
+      return;
+    }
+
     if (settings.anti_spam_enabled && sender) {
       const tracker = spamTrackerFor(jid, settings);
       if (tracker.isSpamming(sender)) {
+        let warningText = 'Pelan-pelan. Terlalu banyak pesan dalam waktu singkat.';
+        let muteUntilAt: number | null = null;
         if (settings.spam_action !== 'warn') {
           await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
         }
+        if (settings.spam_action === 'mute') {
+          muteUntilAt = Date.now() + MUTE_DURATION_MS;
+          localMutes.set(`${jid}|${sender}`, muteUntilAt);
+          void api.createMute(jid, sender, muteUntilAt).catch(() => {
+            localMutes.delete(`${jid}|${sender}`);
+            log('gagal menyimpan mute ke worker');
+          });
+          warningText = `Anda dimutekan ${MUTE_DURATION_MS / 60_000} menit karena terlalu banyak pesan dalam waktu singkat.`;
+        }
         await sock
-          .sendMessage(jid, { text: 'Pelan-pelan. Terlalu banyak pesan dalam waktu singkat.' })
+          .sendMessage(jid, { text: warningText })
           .catch(() => undefined);
         void api
           .sendAudit([
@@ -400,7 +428,11 @@ async function main(): Promise<void> {
               actor_jid: sender,
               action: 'spam_detected',
               target_jid: sender,
-              detail: JSON.stringify({ action: settings.spam_action })
+              detail: JSON.stringify(
+                muteUntilAt === null
+                  ? { action: settings.spam_action }
+                  : { action: settings.spam_action, until_at: muteUntilAt }
+              )
             }
           ])
           .catch(() => undefined);

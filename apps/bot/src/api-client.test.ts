@@ -84,4 +84,26 @@ describe('createBotApiClient', () => {
     expect(url).toBe('https://wabot.example.com/api/bot/pair-requests/pr_1/code');
     expect(body).toEqual({ code: 'ABCDEFGH' });
   });
+
+  it('mengirim mute ke endpoint yang benar dengan until_at', async () => {
+    let url = '';
+    let body: unknown = null;
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'bot-key-uji',
+      fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        url = String(_input);
+        body = JSON.parse(String(init?.body ?? '{}'));
+        return jsonResponse(200, { ok: true, data: { muted: true, until_at: 123 } });
+      }) as typeof fetch
+    });
+
+    await client.createMute('628111-123@g.us', '628111@s.whatsapp.net', 123);
+    expect(url).toBe('https://wabot.example.com/api/bot/mutes');
+    expect(body).toEqual({
+      group_jid: '628111-123@g.us',
+      user_jid: '628111@s.whatsapp.net',
+      until_at: 123
+    });
+  });
 });

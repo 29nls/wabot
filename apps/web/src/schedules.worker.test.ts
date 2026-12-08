@@ -446,3 +446,56 @@ describe('hardening', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 });
+
+describe('bot mutes', () => {
+  const USER = '628111@s.whatsapp.net';
+
+  it('POST menyimpan mute untuk grup milik bot', async () => {
+    const fake = scheduleDb();
+    const untilAt = Date.now() + 600_000;
+    const response = await jsonRequest(
+      '/api/bot/mutes',
+      {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify({ group_jid: GROUP, user_jid: USER, until_at: untilAt })
+      },
+      fake.db
+    );
+    expect(response.status).toBe(200);
+    const insert = fake.calls.find((call) => call.sql.includes('INSERT INTO mutes'));
+    expect(insert?.params[0]).toBe(GROUP);
+    expect(insert?.params[1]).toBe(USER);
+    expect(insert?.params[2]).toBe(untilAt);
+  });
+
+  it('POST menolak until_at di masa lalu', async () => {
+    const response = await jsonRequest(
+      '/api/bot/mutes',
+      {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify({ group_jid: GROUP, user_jid: USER, until_at: Date.now() - 1000 })
+      },
+      scheduleDb().db
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('POST grup bot lain 404', async () => {
+    const response = await jsonRequest(
+      '/api/bot/mutes',
+      {
+        method: 'POST',
+        headers: botHeaders(),
+        body: JSON.stringify({
+          group_jid: FOREIGN_GROUP,
+          user_jid: USER,
+          until_at: Date.now() + 600_000
+        })
+      },
+      scheduleDb().db
+    );
+    expect(response.status).toBe(404);
+  });
+});
