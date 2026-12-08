@@ -19,6 +19,7 @@ import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
 import { isParticipantAdmin, isBotAdmin } from './admin';
+import { messageText } from './message-text';
 
 interface GroupSettings {
   prefix: string;
@@ -370,7 +371,7 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const text = msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? '';
+    const text = messageText(msg.message);
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
