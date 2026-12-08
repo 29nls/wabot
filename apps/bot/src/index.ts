@@ -13,7 +13,7 @@ import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { startGame, answerGame } from './games';
 import { startScheduler } from './scheduler';
-import { antiLinkDecision, SpamTracker } from './moderation';
+import { antiLinkDecision, extractMessageText, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
@@ -370,7 +370,8 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const text = msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? '';
+    const extracted = extractMessageText(msg.message);
+    const text = extracted.text;
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
@@ -441,6 +442,10 @@ async function main(): Promise<void> {
         return;
       }
     }
+
+    // Event edit hanya dimoderasi: isi hasil edit sudah diperiksa anti-spam
+    // dan anti-link di atas; perintah dan XP tidak diproses dari edit.
+    if (extracted.edited) return;
 
     const command = parseCommand(text, settings.prefix || '.');
     if (command) {
