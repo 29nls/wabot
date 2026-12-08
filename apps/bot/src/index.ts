@@ -19,6 +19,7 @@ import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
 import { isParticipantAdmin, isBotAdmin } from './admin';
+import { clearStartupTimers, failStartup } from './startup';
 
 interface GroupSettings {
   prefix: string;
@@ -612,11 +613,16 @@ async function main(): Promise<void> {
   void api.heartbeat().catch(() => undefined);
   void livenessHeartbeat;
 
-  await connect();
+  try {
+    await connect();
+  } catch (error) {
+    // Gagal start sebelum socket hidup: interval di atas tidak boleh menahan
+    // event loop sebagai zombie; catch utama lalu exit(1) untuk systemd.
+    clearStartupTimers([xpTimer, watchdog, livenessHeartbeat, activeHeartbeat]);
+    throw error;
+  }
 }
 
 void main().catch((error) => {
-  // Pesan validasi env aman dicetak; nilai rahasia tidak pernah ikut.
-  console.error('[bot] gagal start:', error instanceof Error ? error.message : 'unknown');
-  process.exitCode = 1;
+  failStartup(error);
 });
