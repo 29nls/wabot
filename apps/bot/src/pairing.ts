@@ -14,6 +14,21 @@ export interface PairingDeps {
 
 export type PollResult = 'idle' | 'code_sent' | 'skipped';
 
+/** Balap promise dengan batas waktu; penolakan timeout membawa `message`. */
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** Satu putaran: klaim satu permintaan dan laporkan kode pairing bila ada. */
 export async function pollOnce(deps: PairingDeps): Promise<PollResult> {
   if (deps.isRegistered()) return 'skipped';
@@ -36,7 +51,11 @@ export async function pollOnce(deps: PairingDeps): Promise<PollResult> {
 }
 
 /** Loop berkala; kesalahan dicatat tanpa detail sensitif dan tidak menghentikan loop. */
-export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop: () => void } {
+export function startPairingLoop(
+  deps: PairingDeps,
+  intervalMs = 3_000,
+  tickTimeoutMs = 30_000
+): { stop: () => void } {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let activeId: string | null = null;
@@ -77,12 +96,21 @@ export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop:
   async function tick(): Promise<void> {
     if (stopped) return;
     try {
-      await checkActive();
-      if (!activeId && !deps.isRegistered()) await pollOnce(tracked);
+      // Batas per tick: await yang tak pernah settle (fetch/socket) tidak boleh
+      // menyandera loop selamanya; tick berikutnya selalu dijadwalkan di finally.
+      await withTimeout(
+        (async () => {
+          await checkActive();
+          if (!activeId && !deps.isRegistered()) await pollOnce(tracked);
+        })(),
+        tickTimeoutMs,
+        'tick pairing timeout'
+      );
     } catch {
       deps.log('polling pairing gagal; mencoba lagi');
+    } finally {
+      if (!stopped) timer = setTimeout(() => void tick(), intervalMs);
     }
-    if (!stopped) timer = setTimeout(() => void tick(), intervalMs);
   }
 
   timer = setTimeout(() => void tick(), 0);

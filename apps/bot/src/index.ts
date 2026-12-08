@@ -3,11 +3,11 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
 import { createBotApiClient } from './api-client';
-import { backoffDelay } from './backoff';
+import { backoffDelay, shouldExitForSocketSilence } from './backoff';
 import { useAtomicAuthState } from './auth-state';
 import { deleteAuthDir } from './atomic-file';
 import { readEnv } from './env';
-import { startPairingLoop } from './pairing';
+import { startPairingLoop, withTimeout } from './pairing';
 import { parseCommand, COMMAND_NAMES, type ParsedCommand } from './commands';
 import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
@@ -103,6 +103,8 @@ async function main(): Promise<void> {
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   let stopScheduler: (() => void) | null = null;
   let activeHeartbeat: ReturnType<typeof setInterval> | null = null;
+  let lastSocketUpdateAt = Date.now();
+  let socketOpened = false;
 
   function spamTrackerFor(jid: string, settings: GroupSettings): SpamTracker {
     const key = `${jid}|${settings.spam_max_msgs}|${settings.spam_window_sec}`;
@@ -470,6 +472,8 @@ async function main(): Promise<void> {
     });
 
     activeSock = sock;
+    lastSocketUpdateAt = Date.now();
+    socketOpened = false;
 
     sock.ev.on('creds.update', () => {
       void saveCreds();
@@ -486,7 +490,8 @@ async function main(): Promise<void> {
 
     const pairing = startPairingLoop({
       claim: () => api.claimPairRequest(),
-      requestPairingCode: (phone) => sock.requestPairingCode(phone),
+      requestPairingCode: (phone) =>
+        withTimeout(sock.requestPairingCode(phone), 30_000, 'requestPairingCode timeout'),
       reportCode: (id, code) => {
         activePairRequestId = id;
         void api.heartbeat('pairing').catch(() => undefined);
@@ -511,6 +516,8 @@ async function main(): Promise<void> {
     activeHeartbeat = heartbeat;
 
     sock.ev.on('connection.update', (update) => {
+      lastSocketUpdateAt = Date.now();
+      if (update.connection === 'open') socketOpened = true;
       const { connection, lastDisconnect } = update;
 
       if (connection === 'open') {
@@ -601,6 +608,22 @@ async function main(): Promise<void> {
       await api.reportConnected(id, me).catch(() => log('gagal melaporkan status connected'));
     })();
   }, 15_000);
+
+  // Watchdog senyap socket: bila socket tak pernah open dan tak ada
+  // connection.update >5 menit, keluar agar systemd (Restart=always) memulihkan.
+  const socketSilenceWatchdog = setInterval(() => {
+    if (
+      shouldExitForSocketSilence({
+        lastUpdateAt: lastSocketUpdateAt,
+        opened: socketOpened,
+        now: Date.now()
+      })
+    ) {
+      log('socket senyap tanpa open lebih dari 5 menit; keluar agar systemd me-restart daemon');
+      process.exit(1);
+    }
+  }, 60_000);
+  void socketSilenceWatchdog;
 
   // Heartbeat level proses: tetap hidup walau connect() gagal sebelum sesi dibuat.
   // Tanpa ini worker mengira bot mati (last_seen_at basi) padahal prosesnya online.

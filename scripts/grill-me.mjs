@@ -255,7 +255,11 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
+    // Id duplikat historis (batch ask lama berbagi id -q1): auto-close
+    // menargetkan entri belum terjawab pertama agar batch bisa ditutup satu per satu.
+    const question =
+      state.prior_questions.find((q) => q.id === argv.id && (by !== 'auto' || q.answered_by === null)) ??
+      state.prior_questions.find((q) => q.id === argv.id);
     if (!question) {
       console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
       return;

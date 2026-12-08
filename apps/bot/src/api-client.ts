@@ -1,4 +1,6 @@
 export const RETRY_DELAYS_MS = [1_000, 4_000, 9_000] as const;
+/** Batas per percobaan fetch agar await yang menggantung tidak menyandera pemanggilnya. */
+export const REQUEST_TIMEOUT_MS = 15_000;
 
 export class BotApiError extends Error {
   constructor(
@@ -46,6 +48,7 @@ export function createBotApiClient(options: BotApiClientOptions) {
       try {
         const response = await fetchImpl(`${baseUrl}${path}`, {
           method: 'POST',
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           headers: {
             Authorization: `Bearer ${options.apiKey}`,
             'Content-Type': 'application/json',
@@ -84,6 +87,7 @@ export function createBotApiClient(options: BotApiClientOptions) {
       try {
         const response = await fetchImpl(`${baseUrl}${path}`, {
           method: 'GET',
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           headers: {
             Authorization: `Bearer ${options.apiKey}`
           }

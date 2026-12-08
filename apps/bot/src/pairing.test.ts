@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pollOnce, startPairingLoop, type PairingDeps } from './pairing';
+import { pollOnce, startPairingLoop, withTimeout, type PairingDeps } from './pairing';
+import { createBotApiClient } from './api-client';
+import { shouldExitForSocketSilence } from './backoff';
 
 function deps(overrides: Partial<PairingDeps> = {}): PairingDeps & { logs: string[] } {
   const logs: string[] = [];
@@ -108,5 +110,68 @@ describe('startPairingLoop', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('menjadwalkan tick berikut walau requestPairingCode tak pernah settle', async () => {
+    vi.useFakeTimers();
+    try {
+      let claims = 0;
+      const d = deps({
+        claim: async () => {
+          claims += 1;
+          return { request: { id: 'pr_1', phone_number: '628123456789' } };
+        },
+        requestPairingCode: () => new Promise<string>(() => undefined)
+      });
+      const loop = startPairingLoop(d, 1000, 5000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claims).toBe(1);
+      await vi.advanceTimersByTimeAsync(5000); // timeout tick pertama
+      await vi.advanceTimersByTimeAsync(1000); // tick kedua dari finally
+      expect(claims).toBeGreaterThanOrEqual(2);
+      loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('withTimeout', () => {
+  it('meloloskan promise yang settle sebelum batas dan menolak yang lewat batas', async () => {
+    await expect(withTimeout(Promise.resolve('ok'), 1000, 'timeout')).resolves.toBe('ok');
+    await expect(withTimeout(new Promise<string>(() => undefined), 5, 'timeout')).rejects.toThrow(
+      'timeout'
+    );
+  });
+});
+
+describe('api-client timeout', () => {
+  it('fetch POST membawa AbortSignal.timeout', async () => {
+    let seenSignal: AbortSignal | undefined;
+    const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, data: { request: null } })
+      };
+    }) as unknown as typeof fetch;
+    const client = createBotApiClient({
+      baseUrl: 'https://example.invalid',
+      apiKey: 'k',
+      fetchImpl,
+      sleep: async () => undefined
+    });
+    await client.claimPairRequest();
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
+  });
+});
+
+describe('shouldExitForSocketSilence', () => {
+  it('keluar hanya bila belum pernah open dan senyap melewati batas', () => {
+    const t0 = 1_000_000;
+    expect(shouldExitForSocketSilence({ lastUpdateAt: t0, opened: false, now: t0 + 60_000 })).toBe(false);
+    expect(shouldExitForSocketSilence({ lastUpdateAt: t0, opened: false, now: t0 + 5 * 60_000 })).toBe(true);
+    expect(shouldExitForSocketSilence({ lastUpdateAt: t0, opened: true, now: t0 + 60 * 60_000 })).toBe(false);
   });
 });
