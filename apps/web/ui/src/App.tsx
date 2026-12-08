@@ -235,17 +235,28 @@ function StatusValue({ tone, children }: { tone: 'ok' | 'warn' | 'muted'; childr
 
 interface HomePageProps {
   session: SessionData;
-  onLogout: () => void;
+  loggingOut: boolean;
+  logoutError: string | null;
+  loggingOutAll: boolean;
+  logoutAllError: string | null;
+  onLogoutRequest: () => void;
+  onLogoutAllRequest: () => void;
   onNavigate: (path: string) => void;
   onRefresh: () => void;
 }
 
-function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
+function HomePage({
+  session,
+  loggingOut,
+  logoutError,
+  loggingOutAll,
+  logoutAllError,
+  onLogoutRequest,
+  onLogoutAllRequest,
+  onNavigate,
+  onRefresh
+}: HomePageProps) {
   const [health, setHealth] = useState<HealthView>({ kind: 'loading' });
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [logoutError, setLogoutError] = useState<string | null>(null);
-  const [loggingOutAll, setLoggingOutAll] = useState(false);
-  const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
   const loadHealth = useCallback(async () => {
     setHealth({ kind: 'loading' });
@@ -265,50 +276,6 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
     void loadHealth();
   }, [loadHealth]);
 
-  async function handleLogout() {
-    setLoggingOut(true);
-    setLogoutError(null);
-
-    try {
-      const result = await logout(session.csrf_token);
-      if (result.status === 200 || result.status === 401) {
-        onLogout();
-        return;
-      }
-
-      setLogoutError(
-        result.body && !result.body.ok ? result.body.error.message : 'Tidak bisa keluar. Coba lagi.'
-      );
-    } catch {
-      setLogoutError('Tidak bisa menghubungi server. Coba lagi.');
-    } finally {
-      setLoggingOut(false);
-    }
-  }
-
-  async function handleLogoutAll() {
-    setLoggingOutAll(true);
-    setLogoutAllError(null);
-
-    try {
-      const result = await logoutAll(session.csrf_token);
-      if (result.status === 200 || result.status === 401) {
-        onLogout();
-        return;
-      }
-
-      setLogoutAllError(
-        result.body && !result.body.ok
-          ? result.body.error.message
-          : 'Tidak bisa mencabut semua sesi. Coba lagi.'
-      );
-    } catch {
-      setLogoutAllError('Tidak bisa menghubungi server. Coba lagi.');
-    } finally {
-      setLoggingOutAll(false);
-    }
-  }
-
   const botLabel = session.bot ? botLabels[session.bot.status] : 'Belum terdaftar';
   const botOnline = session.bot ? session.bot.online : false;
   const heartbeat =
@@ -324,7 +291,8 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
       path="/"
       version={health.kind === 'ok' ? health.data.version : 'v0.1.0'}
       loggingOut={loggingOut}
-      onLogout={() => void handleLogout()}
+      logoutError={logoutError}
+      onLogout={onLogoutRequest}
       onNavigate={onNavigate}
     >
       <main className="app-main">
@@ -334,12 +302,6 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
           Worker, sesi, dan skema D1 siap. Langkah berikutnya menautkan nomor bot lewat kode
           pairing 8 digit.
         </p>
-
-        {logoutError ? (
-          <p className="form-error page-error" role="alert">
-            {logoutError}
-          </p>
-        ) : null}
 
         {logoutAllError ? (
           <p className="form-error page-error" role="alert">
@@ -431,7 +393,7 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
           <button
             type="button"
             className="ghost-button"
-            onClick={() => void handleLogoutAll()}
+            onClick={onLogoutAllRequest}
             disabled={loggingOutAll}
           >
             {loggingOutAll ? 'Mencabut semua sesi...' : 'Keluar dari semua perangkat'}
@@ -450,6 +412,10 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
 export function App() {
   const [path, setPath] = useState(() => window.location.pathname);
   const [view, setView] = useState<View>({ kind: 'loading' });
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
   const loadSession = useCallback(async () => {
     setView({ kind: 'loading' });
@@ -527,6 +493,52 @@ export function App() {
     setPath('/login');
   }
 
+  async function handleLogout() {
+    if (view.kind !== 'authenticated' || loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError(null);
+
+    try {
+      const result = await logout(view.session.csrf_token);
+      if (result.status === 200 || result.status === 401) {
+        goToLogin();
+        return;
+      }
+
+      setLogoutError(
+        result.body && !result.body.ok ? result.body.error.message : 'Tidak bisa keluar. Coba lagi.'
+      );
+    } catch {
+      setLogoutError('Tidak bisa menghubungi server. Coba lagi.');
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  async function handleLogoutAll() {
+    if (view.kind !== 'authenticated' || loggingOutAll) return;
+    setLoggingOutAll(true);
+    setLogoutAllError(null);
+
+    try {
+      const result = await logoutAll(view.session.csrf_token);
+      if (result.status === 200 || result.status === 401) {
+        goToLogin();
+        return;
+      }
+
+      setLogoutAllError(
+        result.body && !result.body.ok
+          ? result.body.error.message
+          : 'Tidak bisa mencabut semua sesi. Coba lagi.'
+      );
+    } catch {
+      setLogoutAllError('Tidak bisa menghubungi server. Coba lagi.');
+    } finally {
+      setLoggingOutAll(false);
+    }
+  }
+
   if (view.kind === 'loading') return <LoadingScreen />;
   if (view.kind === 'error') return <ErrorScreen onRetry={() => void loadSession()} />;
 
@@ -548,10 +560,9 @@ export function App() {
       <AppShell
         path="/pair"
         version="v0.1.0"
-        loggingOut={false}
-        onLogout={() => {
-          void logout(view.session.csrf_token).finally(goToLogin);
-        }}
+        loggingOut={loggingOut}
+        logoutError={logoutError}
+        onLogout={() => void handleLogout()}
         onNavigate={navigate}
       >
         <PairPage session={view.session} onSessionRefresh={() => void refreshSession()} />
@@ -564,10 +575,9 @@ export function App() {
       <AppShell
         path="/groups"
         version="v0.1.0"
-        loggingOut={false}
-        onLogout={() => {
-          void logout(view.session.csrf_token).finally(goToLogin);
-        }}
+        loggingOut={loggingOut}
+        logoutError={logoutError}
+        onLogout={() => void handleLogout()}
         onNavigate={navigate}
       >
         <GroupsPage session={view.session} onNavigate={navigate} />
@@ -581,10 +591,9 @@ export function App() {
       <AppShell
         path="/groups"
         version="v0.1.0"
-        loggingOut={false}
-        onLogout={() => {
-          void logout(view.session.csrf_token).finally(goToLogin);
-        }}
+        loggingOut={loggingOut}
+        logoutError={logoutError}
+        onLogout={() => void handleLogout()}
         onNavigate={navigate}
       >
         <GroupDetailPage
@@ -598,7 +607,7 @@ export function App() {
 
   if (path === '/commands') {
     return (
-      <AppShell path="/commands" version="v0.1.0" loggingOut={false} onLogout={() => { void logout(view.session.csrf_token).finally(goToLogin); }} onNavigate={navigate}>
+      <AppShell path="/commands" version="v0.1.0" loggingOut={loggingOut} logoutError={logoutError} onLogout={() => void handleLogout()} onNavigate={navigate}>
         <CommandsPage session={view.session} onNavigate={navigate} />
       </AppShell>
     );
@@ -606,7 +615,7 @@ export function App() {
 
   if (path === '/schedules') {
     return (
-      <AppShell path="/schedules" version="v0.1.0" loggingOut={false} onLogout={() => { void logout(view.session.csrf_token).finally(goToLogin); }} onNavigate={navigate}>
+      <AppShell path="/schedules" version="v0.1.0" loggingOut={loggingOut} logoutError={logoutError} onLogout={() => void handleLogout()} onNavigate={navigate}>
         <SchedulerPage session={view.session} />
       </AppShell>
     );
@@ -614,7 +623,7 @@ export function App() {
 
   if (path === '/logs') {
     return (
-      <AppShell path="/logs" version="v0.1.0" loggingOut={false} onLogout={() => { void logout(view.session.csrf_token).finally(goToLogin); }} onNavigate={navigate}>
+      <AppShell path="/logs" version="v0.1.0" loggingOut={loggingOut} logoutError={logoutError} onLogout={() => void handleLogout()} onNavigate={navigate}>
         <LogsPage session={view.session} />
       </AppShell>
     );
@@ -622,8 +631,13 @@ export function App() {
 
   if (path === '/settings') {
     return (
-      <AppShell path="/settings" version="v0.1.0" loggingOut={false} onLogout={() => { void logout(view.session.csrf_token).finally(goToLogin); }} onNavigate={navigate}>
-        <SettingsPage session={view.session} onLogout={goToLogin} />
+      <AppShell path="/settings" version="v0.1.0" loggingOut={loggingOut} logoutError={logoutError} onLogout={() => void handleLogout()} onNavigate={navigate}>
+        <SettingsPage
+          session={view.session}
+          loggingOutAll={loggingOutAll}
+          logoutAllError={logoutAllError}
+          onLogoutAllRequest={() => void handleLogoutAll()}
+        />
       </AppShell>
     );
   }
@@ -631,9 +645,14 @@ export function App() {
   return (
     <HomePage
       session={view.session}
+      loggingOut={loggingOut}
+      logoutError={logoutError}
+      loggingOutAll={loggingOutAll}
+      logoutAllError={logoutAllError}
+      onLogoutRequest={() => void handleLogout()}
+      onLogoutAllRequest={() => void handleLogoutAll()}
       onNavigate={navigate}
       onRefresh={() => void refreshSession()}
-      onLogout={goToLogin}
     />
   );
 }

@@ -73,12 +73,13 @@ interface AppShellProps {
   path: string;
   version: string;
   loggingOut: boolean;
+  logoutError?: string | null;
   onLogout: () => void;
   onNavigate: (path: string) => void;
   children: ReactNode;
 }
 
-export function AppShell({ path, version, loggingOut, onLogout, onNavigate, children }: AppShellProps) {
+export function AppShell({ path, version, loggingOut, logoutError, onLogout, onNavigate, children }: AppShellProps) {
   return (
     <div className="app-page">
       <header className="app-header">
@@ -106,6 +107,12 @@ export function AppShell({ path, version, loggingOut, onLogout, onNavigate, chil
           </button>
         </div>
       </header>
+
+      {logoutError ? (
+        <p className="form-error page-error" role="alert">
+          {logoutError}
+        </p>
+      ) : null}
 
       {children}
 
