@@ -33,8 +33,11 @@ export function SettingsPage({ session, onLogout }: { session: SessionData; onLo
         </ul>
       ) : null}
       <p className="board-copy">
-        Nomor tertaut: {session.bot?.phone_masked ?? 'Belum ada'} · Status:{' '}
-        {session.bot?.status ?? 'unpaired'}
+        Nomor tertaut:{' '}
+        {session.bot_status_known === false
+          ? 'Status bot tidak diketahui'
+          : (session.bot?.phone_masked ?? 'Belum ada')}{' '}
+        · Status: {session.bot_status_known === false ? 'tidak diketahui' : (session.bot?.status ?? 'unpaired')}
       </p>
       <p className="disclaimer">
         Wabot memakai protokol WhatsApp Web tidak resmi. Gunakan nomor khusus bot.
