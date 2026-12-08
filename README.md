@@ -139,6 +139,22 @@ npm run dev:bot
 
 Env opsional: `WABOT_BOT_ID` (default `bot_1`), `WABOT_AUTH_DIR` (default `.auth`), `WABOT_HEARTBEAT_MS` (default 30000). Kredensial Baileys disimpan atomik di `WABOT_AUTH_DIR` (gitignored, permission 600) dan tidak pernah masuk D1. Jangan menyalin nilai key ke repo atau log.
 
+### Instalasi sebagai user unit systemd
+
+Templat unit ada di `ops/systemd/wabot-daemon.service` (memakai specifier `%h` untuk home directory dan asumsi clone di `~/wabot` — sesuaikan bila lokasi clone berbeda). `apps/bot/start.sh` menurunkan semua path dari lokasinya sendiri, jadi tidak ada lagi path absolut `/home/flowpa` yang di-hardcode.
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp ops/systemd/wabot-daemon.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now wabot-daemon.service
+loginctl enable-linger "$USER"   # agar unit jalan sejak boot tanpa login
+systemctl --user is-active wabot-daemon.service
+journalctl --user -u wabot-daemon.service -f
+```
+
+Prasyarat: berkas `.bot-api-key` (mode 600) di root clone — nilainya dibaca `start.sh` saat start dan tidak pernah di-commit.
+
 ## Media R2
 
 Binding `FILES` (`wabot-media`) dipakai `POST /api/media` (multipart, maksimal 2 MB, PNG/JPEG/WebP dengan validasi magic bytes) dan `GET /api/media/:id`. Di lokal, Wrangler mengemulasi R2; di Sites, bucket R2 diprovisikan per environment dan ter-attach saat deploy. Objek tidak punya URL publik langsung dan hanya diakses lewat Worker setelah sesi valid.
