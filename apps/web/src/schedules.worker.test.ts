@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import { signSession } from './auth';
-import { app, type Env } from './worker';
+import worker, { app, type Env } from './worker';
 
 const SECRET = 'secret-yang-cukup-panjang';
 const CSRF = 'csrf-token-uji';
@@ -358,6 +358,28 @@ describe('schedules bot', () => {
     expect(fake.calls.some((call) => call.sql.includes('DELETE FROM audit_log'))).toBe(true);
     expect(fake.calls.some((call) => call.sql.includes('DELETE FROM daily_stats'))).toBe(true);
     expect(fake.calls.some((call) => call.sql.includes('DELETE FROM mutes'))).toBe(true);
+  });
+
+  it('scheduled cron menjalankan purge yang sama tanpa Bearer', async () => {
+    const fake = scheduleDb();
+    await worker.scheduled(
+      { cron: '17 3 * * *', scheduledTime: NOW } as never,
+      makeEnv(fake.db),
+      { waitUntil: () => undefined } as never
+    );
+    const deletes = fake.calls.filter((call) => call.sql.startsWith('DELETE'));
+    expect(deletes.map((call) => call.sql.split(' ')[2])).toEqual([
+      'events',
+      'audit_log',
+      'daily_stats',
+      'rate_limits',
+      'bot_idempotency',
+      'mutes'
+    ]);
+    const dailyStats = fake.calls.find((call) => call.sql.includes('DELETE FROM daily_stats'));
+    expect(dailyStats?.params[1]).toBe('bot_1');
+    const idempotency = fake.calls.find((call) => call.sql.includes('DELETE FROM bot_idempotency'));
+    expect(idempotency?.params[0]).toBe('bot_1');
   });
 });
 

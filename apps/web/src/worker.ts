@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { D1Database, Fetcher } from '@cloudflare/workers-types';
+import type { D1Database, ExecutionContext, Fetcher, ScheduledEvent } from '@cloudflare/workers-types';
 import {
   consumeRateLimit,
   constantTimeEqualText,
@@ -1906,41 +1906,44 @@ app.post('/api/bot/schedules/:id/claim', async (c) => {
   return ok(c, { claimed: (result.meta.changes ?? 0) > 0, next_run_at: nextRunAt });
 });
 
-app.post('/api/bot/maintenance', async (c) => {
-  const parsed = await readJsonBody(c);
-  if (!parsed.ok) return parsed.response;
-
-  const now = Date.now();
+/** Purge retensi tunggal yang dipakai endpoint bot dan cron Worker. */
+async function runBotMaintenance(db: D1Database, bot: string, now = Date.now()) {
   const hour = 60 * 60 * 1000;
-  const bot = botId(c.env);
 
-  const events = await c.env.DB.prepare('DELETE FROM events WHERE created_at < ?1')
+  const events = await db.prepare('DELETE FROM events WHERE created_at < ?1')
     .bind(now - 7 * 24 * hour)
     .run();
-  const audit = await c.env.DB.prepare('DELETE FROM audit_log WHERE created_at < ?1')
+  const audit = await db.prepare('DELETE FROM audit_log WHERE created_at < ?1')
     .bind(now - 90 * 24 * hour)
     .run();
-  const dailyStats = await c.env.DB.prepare('DELETE FROM daily_stats WHERE stat_date < ?1 AND bot_id = ?2')
+  const dailyStats = await db.prepare('DELETE FROM daily_stats WHERE stat_date < ?1 AND bot_id = ?2')
     .bind(new Date(now - 365 * 24 * hour).toISOString().slice(0, 10), bot)
     .run();
-  const rateLimits = await c.env.DB.prepare('DELETE FROM rate_limits WHERE expires_at <= ?1')
+  const rateLimits = await db.prepare('DELETE FROM rate_limits WHERE expires_at <= ?1')
     .bind(now)
     .run();
-  const idempotency = await c.env.DB.prepare(
+  const idempotency = await db.prepare(
     'DELETE FROM bot_idempotency WHERE bot_id = ?1 AND expires_at <= ?2'
   )
     .bind(bot, now)
     .run();
-  const mutes = await c.env.DB.prepare('DELETE FROM mutes WHERE until_at <= ?1').bind(now).run();
+  const mutes = await db.prepare('DELETE FROM mutes WHERE until_at <= ?1').bind(now).run();
 
-  return ok(c, {
+  return {
     events: events.meta.changes,
     audit: audit.meta.changes,
     daily_stats: dailyStats.meta.changes,
     rate_limits: rateLimits.meta.changes,
     idempotency: idempotency.meta.changes,
     mutes: mutes.meta.changes
-  });
+  };
+}
+
+app.post('/api/bot/maintenance', async (c) => {
+  const parsed = await readJsonBody(c);
+  if (!parsed.ok) return parsed.response;
+
+  return ok(c, await runBotMaintenance(c.env.DB, botId(c.env)));
 });
 
 
@@ -2582,4 +2585,9 @@ app.onError((error, c) => {
 });
 
 export { app };
-export default { fetch: app.fetch };
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext) {
+    await runBotMaintenance(env.DB, botId(env));
+  }
+};
