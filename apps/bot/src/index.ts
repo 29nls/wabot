@@ -18,7 +18,8 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
-import { isParticipantAdmin, isBotAdmin } from './admin';
+import { isParticipantAdmin, isBotAdmin, type GroupMetadata } from './admin';
+import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 
 interface GroupSettings {
   prefix: string;
@@ -387,6 +388,26 @@ async function main(): Promise<void> {
     if (settings.anti_spam_enabled && sender) {
       const tracker = spamTrackerFor(jid, settings);
       if (tracker.isSpamming(sender)) {
+        // Admin/owner dilewati dari delete/warn/mute; metadata hanya di-fetch di jalur destruktif ini.
+        if (
+          await isPrivilegedSender(
+            () => sock.groupMetadata(jid) as unknown as Promise<GroupMetadata>,
+            sender
+          )
+        ) {
+          void api
+            .sendAudit([
+              {
+                group_jid: jid,
+                actor_jid: sender,
+                action: 'spam_skipped_admin',
+                target_jid: sender,
+                detail: JSON.stringify({ action: settings.spam_action })
+              }
+            ])
+            .catch(() => undefined);
+          return;
+        }
         if (settings.spam_action !== 'warn') {
           await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
         }
@@ -415,29 +436,14 @@ async function main(): Promise<void> {
         parseAllowlist(settings.link_allowlist)
       );
       if (decision !== 'none') {
-        await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
-        if (decision === 'kick' && sender) {
-          await sock.groupParticipantsUpdate(jid, [sender], 'remove').catch(() => undefined);
-        }
-        await sock
-          .sendMessage(jid, {
-            text:
-              decision === 'kick'
-                ? 'Tautan terlarang. Anggota dikeluarkan dari grup.'
-                : 'Tautan terlarang di grup ini.'
-          })
-          .catch(() => undefined);
-        void api
-          .sendAudit([
-            {
-              group_jid: jid,
-              actor_jid: sender || 'unknown',
-              action: decision === 'kick' ? 'antilink_kick' : 'antilink_delete',
-              target_jid: sender || null,
-              detail: null
-            }
-          ])
-          .catch(() => undefined);
+        await enforceAntiLink({
+          sock: sock as unknown as AntiLinkSock,
+          jid,
+          msgKey: msg.key,
+          sender,
+          decision,
+          sendAudit: (entries) => api.sendAudit(entries)
+        });
         return;
       }
     }
