@@ -13,7 +13,7 @@ import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { startGame, answerGame } from './games';
 import { startScheduler } from './scheduler';
-import { antiLinkDecision, SpamTracker } from './moderation';
+import { antiLinkDecision, shouldProcessMessageUpsert, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
@@ -476,7 +476,7 @@ async function main(): Promise<void> {
     });
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return;
+      if (!shouldProcessMessageUpsert(type)) return;
       for (const msg of messages) void handleMessage(sock, msg);
     });
 

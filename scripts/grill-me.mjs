@@ -255,7 +255,11 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
+    // Fase A dapat menyimpan beberapa pertanyaan dengan id sama (satu ask per
+    // pertanyaan, indeks selalu q1); tutup yang belum terjawab lebih dulu.
+    const question =
+      state.prior_questions.find((q) => q.id === argv.id && q.answered_by === null) ??
+      state.prior_questions.find((q) => q.id === argv.id);
     if (!question) {
       console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
       return;

@@ -22,6 +22,15 @@ export function isAllowedUrl(url: string, allowlist: string[]): boolean {
 
 export type AntiLinkAction = 'none' | 'delete' | 'kick';
 
+/**
+ * Hanya pesan live ('notify') yang diproses. 'append' adalah backlog
+ * offline dari Baileys: memprosesnya bisa mengeksekusi moderasi
+ * destruktif (delete/kick) dan XP atas pesan berjam-jam lalu.
+ */
+export function shouldProcessMessageUpsert(type: string): boolean {
+  return type === 'notify';
+}
+
 export function antiLinkDecision(
   mode: 'off' | 'delete' | 'kick',
   text: string,
