@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { pollOnce, startPairingLoop, type PairingDeps } from './pairing';
+import { BotApiError } from './api-client';
 
 function deps(overrides: Partial<PairingDeps> = {}): PairingDeps & { logs: string[] } {
   const logs: string[] = [];
@@ -105,6 +106,68 @@ describe('startPairingLoop', () => {
         request: { id: 'pr_1', status: 'expired' }
       }));
       expect(result.cancelled).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('membersihkan activeId pada 404 permanen lalu mengklaim permintaan baru', async () => {
+    vi.useFakeTimers();
+    try {
+      let claims = 0;
+      let cancelled = 0;
+      const d = deps({
+        claim: async () => {
+          claims += 1;
+          return { request: { id: 'pr_1', phone_number: '628123456789' } };
+        },
+        getStatus: async () => {
+          throw new BotApiError(404, 'not_found');
+        },
+        cancel: () => {
+          cancelled += 1;
+        }
+      });
+      const loop = startPairingLoop(d, 1000);
+      await vi.advanceTimersByTimeAsync(0); // tick pertama: klaim + kode terkirim
+      expect(claims).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000); // tick kedua: 404 -> cancel -> klaim baru
+      loop.stop();
+
+      expect(cancelled).toBe(1);
+      expect(claims).toBeGreaterThanOrEqual(2);
+      expect(d.logs.join(' ')).toContain('404');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mempertahankan activeId pada error transien 5xx', async () => {
+    vi.useFakeTimers();
+    try {
+      let claims = 0;
+      let cancelled = 0;
+      const d = deps({
+        claim: async () => {
+          claims += 1;
+          return { request: { id: 'pr_1', phone_number: '628123456789' } };
+        },
+        getStatus: async () => {
+          throw new BotApiError(500, null);
+        },
+        cancel: () => {
+          cancelled += 1;
+        }
+      });
+      const loop = startPairingLoop(d, 1000);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      loop.stop();
+
+      expect(cancelled).toBe(0);
+      expect(claims).toBe(1);
+      expect(d.logs.join(' ')).toContain('tidak dapat dibaca');
     } finally {
       vi.useRealTimers();
     }

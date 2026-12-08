@@ -1,3 +1,5 @@
+import { BotApiError } from './api-client';
+
 export interface PairingDeps {
   claim: () => Promise<{ request: { id: string; phone_number: string } | null }>;
   requestPairingCode: (phone: string) => Promise<string>;
@@ -60,7 +62,17 @@ export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop:
     let request: { id: string; status: string } | null;
     try {
       ({ request } = await deps.getStatus(activeId));
-    } catch {
+    } catch (error) {
+      // 404 permanen: baris pair_requests hilang/bot berubah dan tidak akan
+      // pulih sendiri. Pertahankan activeId hanya akan mengunci loop selamanya
+      // (tick hanya pollOnce bila !activeId), jadi bersihkan dan tutup socket
+      // seperti status akhir. Error transien (5xx/jaringan) tetap dipertahankan.
+      if (error instanceof BotApiError && error.status === 404) {
+        activeId = null;
+        deps.log('permintaan pairing tidak ditemukan (404); socket pairing ditutup');
+        deps.cancel?.();
+        return;
+      }
       deps.log('status pairing tidak dapat dibaca; socket dipertahankan');
       return;
     }
