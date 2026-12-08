@@ -43,8 +43,25 @@ describe('session signing', () => {
 
   it('rejects a tampered token', async () => {
     const token = await signSession(session(), 'secret-yang-cukup-panjang');
-    const tampered = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
+    const [body, signature] = token.split('.');
+    // Balik karakter pertama signature (bit signifikan), bukan karakter terakhir
+    // yang dua bit rendahnya bit padding dan bisa ter-decode identik.
+    const tampered = `${body}.${signature[0] === 'a' ? 'b' : 'a'}${signature.slice(1)}`;
 
+    expect(await verifySession(tampered, 'secret-yang-cukup-panjang')).toBeNull();
+  });
+
+  it('rejects a non-canonical signature encoding', async () => {
+    const token = await signSession(session(), 'secret-yang-cukup-panjang');
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const [body, signature] = token.split('.');
+    // 32 byte HMAC: karakter terakhir kanonik hanya memakai 4 bit signifikan;
+    // set bit rendahnya saja menghasilkan byte identik dengan encoding lain.
+    const last = signature[signature.length - 1];
+    const nonCanonical = alphabet[alphabet.indexOf(last) | 1];
+    const tampered = `${body}.${signature.slice(0, -1)}${nonCanonical}`;
+
+    expect(nonCanonical).not.toBe(last);
     expect(await verifySession(tampered, 'secret-yang-cukup-panjang')).toBeNull();
   });
 
