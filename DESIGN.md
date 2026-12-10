@@ -8,6 +8,8 @@ Reading this as: an operator console for a single WhatsApp group bot owner, in a
 
 Wabot is a small control room, not a growth dashboard. The interface should feel like a well-kept operations ledger: direct labels, visible state, and enough character that it does not look like a generic admin template. The primary user is one owner who needs to know whether the Worker, database, and bot session are healthy before touching group settings.
 
+Continuance is the reference for the sign system, not for a full light-theme takeover. Borrow its square status markers, segmented loading bar, and wide-tracked uppercase mono labels for metadata. Keep Wabot paper, ink, moss, and amber tokens. Do not copy Continuance assets, copy, logo, barcode, or its sparse marketing-page composition into the operator console.
+
 ## Palette
 
 Three core colors plus one accent.
@@ -25,7 +27,7 @@ Reason: the palette should read as a private operations tool with a paper trail,
 
 - Display: `Iowan Old Style`, `Palatino Linotype`, Palatino, Georgia, serif. The serif headline gives the console a human, editorial voice and prevents the all-sans admin look.
 - Interface: `Segoe UI Variable`, `Segoe UI`, `Helvetica Neue`, Arial, sans-serif. System UI type keeps forms legible and avoids a network font dependency.
-- Labels and identifiers: `Cascadia Mono`, `SFMono-Regular`, Consolas, monospace. Monospace is limited to small labels and status metadata, not headlines.
+- Labels and identifiers: `Cascadia Mono`, `SFMono-Regular`, Consolas, monospace. Monospace is limited to small labels and status metadata, not headlines. Section kickers use a square amber marker; brand lines use a square current-color marker. Group JIDs use mono so identifiers scan as data, not prose.
 
 Reason: the product handles operational state and short instructions. The type pairing separates the human-facing introduction from the precise system labels without turning the page into a fake terminal.
 
@@ -41,7 +43,7 @@ Reason: the owner needs one clear next action and a trustworthy status read, not
 
 ## Motion
 
-MOTION 1. Only state feedback moves: a thin loading line, button color changes, and pressed states. All motion stops under `prefers-reduced-motion: reduce`.
+MOTION 1. Only state feedback moves: a segmented loading line, button color changes, and pressed states. All motion stops under `prefers-reduced-motion: reduce`.
 
 Reason: operational tools should not animate for atmosphere. Motion confirms that something is happening.
 
@@ -66,4 +68,4 @@ Empty states use plain language and do not invent numbers. The dashboard never s
 
 ## Anti Slop Notes
 
-The ledger rows are an identity motif, not a background grid. The amber accent appears on focus, small labels, and status warnings, not on every surface. There are no gradients, glass panels, glows, pill-shaped controls, or icon set decorations. The interface uses native controls with visible focus states and a minimum 44px target.
+The ledger rows are an identity motif, not a background grid. The amber accent appears on focus, small labels, and status warnings, not on every surface. Status markers are squares, following the Continuance reference, while healthy state remains moss and warnings remain amber. There are no gradients except the hairline cuts that segment the loading line, no glass panels, glows, pill-shaped controls, or icon set decorations. The interface uses native controls with visible focus states and a minimum 44px target.

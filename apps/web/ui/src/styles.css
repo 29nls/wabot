@@ -113,17 +113,29 @@ a {
   outline-offset: 3px;
 }
 
+/* Referensi Continuance dipakai sebagai sistem tanda, bukan tema terang penuh:
+   penanda status berbentuk kotak, loading tersegmentasi, label mono uppercase.
+   Token kertas/hijau Wabot dan kontrak komponen tetap. */
 .brand-line {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.45rem;
+  gap: 0.55rem;
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   line-height: 1.3;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
+}
+
+.brand-line::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  flex: 0 0 auto;
+  align-self: center;
+  background: currentColor;
 }
 
 .brand-line.compact {
@@ -132,7 +144,7 @@ a {
 
 .brand-mark {
   font-weight: 700;
-  letter-spacing: 0.13em;
+  letter-spacing: 0.18em;
 }
 
 .brand-slash {
@@ -142,17 +154,28 @@ a {
 .mono-label {
   font-family: var(--font-mono);
   font-size: 0.68rem;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
 .section-kicker {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
   margin: 0 0 0.75rem;
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
+}
+
+.section-kicker::before {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: 0 0 auto;
+  background: var(--accent);
 }
 
 .auth-page {
@@ -222,7 +245,7 @@ a {
   color: var(--intro-muted);
   font-family: var(--font-mono);
   font-size: 0.68rem;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
@@ -468,9 +491,17 @@ a {
 .loading-line {
   position: relative;
   width: 100%;
-  height: 2px;
+  height: 0.55rem;
   overflow: hidden;
-  background: var(--line);
+  background:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0,
+      transparent calc(100% / 12 - 3px),
+      var(--paper) calc(100% / 12 - 3px),
+      var(--paper) calc(100% / 12)
+    ),
+    var(--line);
 }
 
 .loading-line::after {
@@ -608,7 +639,10 @@ a {
 
 .group-jid {
   color: var(--muted);
-  font-size: 0.76rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
 }
 
 .group-active {
@@ -723,7 +757,7 @@ a {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.68rem;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
@@ -739,10 +773,10 @@ a {
 }
 
 .status-dot {
-  width: 0.45rem;
-  height: 0.45rem;
+  width: 0.5rem;
+  height: 0.5rem;
   flex: 0 0 auto;
-  border-radius: 50%;
+  border-radius: 0;
   background: var(--muted);
 }
 
@@ -784,9 +818,9 @@ a {
   position: absolute;
   top: 0.6em;
   left: 0;
-  width: 0.35rem;
-  height: 0.35rem;
-  border-radius: 50%;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 0;
   background: var(--accent);
 }
 
@@ -808,7 +842,7 @@ a {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.66rem;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
@@ -828,7 +862,7 @@ a {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.14em;
   text-decoration: none;
   text-transform: uppercase;
 }
@@ -863,7 +897,7 @@ a {
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
@@ -884,7 +918,7 @@ a {
   margin-top: 1.75rem;
   padding: clamp(1.25rem, 3.5vw, 2rem);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 2px;
   background: var(--field);
 }
 
@@ -933,7 +967,7 @@ a {
   font-family: var(--font-mono);
   font-size: 0.68rem;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
