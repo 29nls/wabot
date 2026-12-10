@@ -25,6 +25,7 @@ import { messageText } from './message-text';
 import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
+import { MessageDedup, messageDedupKey } from './message-dedup';
 
 interface GroupSettings {
   prefix: string;
@@ -133,6 +134,7 @@ async function main(): Promise<void> {
   );
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
+  const messageDedup = new MessageDedup();
   const spamWarnCooldownUntil = new Map<string, number>();
   const localMutes = new Map<string, number>();
   let flushingXp = false;
@@ -582,6 +584,14 @@ async function main(): Promise<void> {
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
       for (const msg of messages) {
+        // Dedup sebelum handleMessage: pesan sama yang dikirim ulang
+        // Baileys tidak mencatat XP/spam/command dua kali.
+        const dedupKey = messageDedupKey({
+          remoteJid: msg.key?.remoteJid,
+          participant: msg.key?.participant,
+          id: msg.key?.id
+        });
+        if (dedupKey && !messageDedup.checkAndAdd(dedupKey)) continue;
         void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
       }
     });
