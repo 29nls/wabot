@@ -1,5 +1,73 @@
 import { describe, expect, it } from 'vitest';
-import { antiLinkDecision, extractUrls, kickSucceeded } from './moderation';
+import { readFileSync } from 'node:fs';
+import { antiLinkDecision, extractUrls, kickSucceeded, shouldProcessMessageUpsert } from './moderation';
+import { extractMessageText } from './message-text';
+
+describe('shouldProcessMessageUpsert', () => {
+  it('memproses pesan live (notify)', () => {
+    expect(shouldProcessMessageUpsert('notify')).toBe(true);
+  });
+
+  it('melewatkan backlog offline (append) agar tidak memicu moderasi/XP retroaktif', () => {
+    expect(shouldProcessMessageUpsert('append')).toBe(false);
+  });
+
+  it('melewatkan tipe lain dan string kosong', () => {
+    expect(shouldProcessMessageUpsert('replace')).toBe(false);
+    expect(shouldProcessMessageUpsert('')).toBe(false);
+  });
+});
+
+// Gerbang merge 'ours': simbol yang pernah diperbaiki bisa hilang tanpa
+// memerahkan typecheck/test (file pemanggilnya ikut revert). Assert langsung
+// ke sumber supaya merge berikutnya tidak membalikkan perbaikan secara senyap.
+describe('gerbang simbol hasil merge ours', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+  it('shouldProcessMessageUpsert dipakai di wiring messages.upsert', () => {
+    expect(read('./index.ts')).toContain('shouldProcessMessageUpsert(type)');
+  });
+
+  it('isi pesan edit tetap dimoderasi tanpa perintah/XP', () => {
+    expect(read('./index.ts')).toContain('if (extracted.edited) return;');
+  });
+
+  it('ID pertanyaan grill-me unik walau ask dipanggil per pertanyaan', () => {
+    expect(read('../../../scripts/grill-me.mjs')).toContain('sameRun + index + 1');
+  });
+});
+
+// Edit pesan tiba sebagai editedMessage / protocolMessage.editedMessage.
+// Isinya harus tetap dimoderasi, tetapi tidak boleh memicu perintah/XP.
+function wrap(message: unknown): never {
+  return { key: { remoteJid: 'g@g.us', id: 'x', fromMe: false }, message } as never;
+}
+
+describe('extractMessageText pesan edit', () => {
+  it('membuka protocolMessage.editedMessage dan menandai edited', () => {
+    const result = extractMessageText(
+      wrap({ protocolMessage: { editedMessage: { conversation: 'promo wa.me/628xx' } } })
+    );
+    expect(result.text).toBe('promo wa.me/628xx');
+    expect(result.edited).toBe(true);
+    expect(antiLinkDecision('delete', result.text, [])).toBe('delete');
+  });
+
+  it('membuka editedMessage top-level', () => {
+    const result = extractMessageText(
+      wrap({ editedMessage: { message: { extendedTextMessage: { text: 'editan https://judol.example' } } } })
+    );
+    expect(result.text).toBe('editan https://judol.example');
+    expect(result.edited).toBe(true);
+  });
+
+  it('pesan biasa tidak ditandai edited', () => {
+    expect(extractMessageText(wrap({ conversation: 'halo' }))).toEqual({
+      text: 'halo',
+      edited: false
+    });
+  });
+});
 
 describe('kickSucceeded', () => {
   it('menerima status 200 sebagai kick berhasil', () => {

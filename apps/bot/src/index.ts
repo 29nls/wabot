@@ -14,14 +14,14 @@ import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { answerGame, cancelAllGameSessions, startGame } from './games';
 import { startScheduler } from './scheduler';
-import { antiLinkDecision, kickSucceeded, SpamTracker } from './moderation';
+import { antiLinkDecision, kickSucceeded, shouldProcessMessageUpsert, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce, debouncedSyncGroups } from './group-sync';
 import { renderTemplate } from './templates';
 import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded, type GroupMetadata } from './admin';
 import { handleParticipants as handleParticipantsEvent } from './participants';
-import { messageText } from './message-text';
+import { extractMessageText, messageText } from './message-text';
 import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
@@ -379,7 +379,8 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const text = messageText(msg);
+    const extracted = extractMessageText(msg);
+    const text = extracted.text;
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
@@ -503,6 +504,10 @@ async function main(): Promise<void> {
       }
     }
 
+    // Event edit hanya dimoderasi: isi hasil edit sudah diperiksa anti-spam
+    // dan anti-link di atas; perintah dan XP tidak diproses dari edit.
+    if (extracted.edited) return;
+
     const command = parseCommand(text, settings.prefix || '.');
     if (command) {
       await handleCommand(sock, msg, jid, command, group);
@@ -539,7 +544,7 @@ async function main(): Promise<void> {
     });
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return;
+      if (!shouldProcessMessageUpsert(type)) return;
       for (const msg of messages) {
         // Dedup sebelum handleMessage: pesan sama yang dikirim ulang
         // Baileys tidak mencatat XP/spam/command dua kali.

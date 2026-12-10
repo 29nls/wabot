@@ -62,6 +62,15 @@ export function isAllowedUrl(url: string, allowlist: string[]): boolean {
 export type AntiLinkAction = 'none' | 'delete' | 'kick';
 
 /**
+ * Hanya pesan live ('notify') yang diproses. 'append' adalah backlog
+ * offline dari Baileys: memprosesnya bisa mengeksekusi moderasi
+ * destruktif (delete/kick) dan XP atas pesan berjam-jam lalu.
+ */
+export function shouldProcessMessageUpsert(type: string): boolean {
+  return type === 'notify';
+}
+
+/**
  * groupParticipantsUpdate mengembalikan status per peserta; '200' berarti
  * berhasil, kode lain (mis. bot bukan admin) berarti gagal. Hasil kosong atau
  * panggilan yang melempar juga dihitung gagal supaya kick tidak dilaporkan
