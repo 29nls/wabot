@@ -19,7 +19,10 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
-import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded } from './admin';
+import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded, type GroupMetadata } from './admin';
+import { handleParticipants as handleParticipantsEvent } from './participants';
+import { messageText } from './message-text';
+import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 
 interface GroupSettings {
   prefix: string;
@@ -197,26 +200,9 @@ async function main(): Promise<void> {
     sock: ReturnType<typeof makeWASocket>,
     event: { id: string; participants: Array<{ id: string }>; action: string }
   ): Promise<void> {
-    if (event.action !== 'add') return;
     const config = await configCache.get();
     const group = config.groups.find((item) => item.jid === event.id);
-    if (!group || !group.settings.welcome_enabled) return;
-
-    const template = group.settings.welcome_template;
-    if (!template.trim()) return;
-
-    for (const participant of event.participants.map((item) => item.id)) {
-      const name = participant.split('@')[0];
-      const text = renderTemplate(template, {
-        mention: `@${name}`,
-        name,
-        group: group.name,
-        memberCount: group.member_count
-      });
-      await sock
-        .sendMessage(event.id, { text, mentions: [participant] })
-        .catch(() => log('gagal mengirim pesan selamat datang'));
-    }
+    await handleParticipantsEvent(sock, event, group, log);
   }
 
   async function handleCommand(
@@ -412,7 +398,7 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const text = msg.message?.conversation ?? msg.message?.extendedTextMessage?.text ?? '';
+    const text = messageText(msg);
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
@@ -434,6 +420,26 @@ async function main(): Promise<void> {
     if (settings.anti_spam_enabled && sender) {
       const tracker = spamTrackerFor(jid, settings);
       if (tracker.isSpamming(sender)) {
+        // Admin/owner dilewati dari delete/warn/mute; metadata hanya di-fetch di jalur destruktif ini.
+        if (
+          await isPrivilegedSender(
+            () => sock.groupMetadata(jid) as unknown as Promise<GroupMetadata>,
+            sender
+          )
+        ) {
+          void api
+            .sendAudit([
+              {
+                group_jid: jid,
+                actor_jid: sender,
+                action: 'spam_skipped_admin',
+                target_jid: sender,
+                detail: JSON.stringify({ action: settings.spam_action })
+              }
+            ])
+            .catch(() => undefined);
+          return;
+        }
         let warningText = 'Pelan-pelan. Terlalu banyak pesan dalam waktu singkat.';
         let muteUntilAt: number | null = null;
         if (settings.spam_action !== 'warn') {
@@ -477,48 +483,14 @@ async function main(): Promise<void> {
         parseAllowlist(settings.link_allowlist)
       );
       if (decision !== 'none') {
-        await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
-        let kickFailed = false;
-        let kickDetail: string | null = null;
-        if (decision === 'kick' && sender) {
-          // Jangan mengumumkan kick sebelum status WhatsApp diketahui; gagal
-          // (mis. bot bukan admin) harus dilaporkan jujur dan tercatat di audit.
-          const results = await sock
-            .groupParticipantsUpdate(jid, [sender], 'remove')
-            .catch(() => null);
-          kickFailed = !kickSucceeded(results);
-          if (kickFailed) {
-            kickDetail = JSON.stringify({
-              status: results?.map((item) => item.status) ?? 'throw'
-            });
-          }
-        }
-        await sock
-          .sendMessage(jid, {
-            text:
-              decision === 'kick'
-                ? kickFailed
-                  ? 'Tautan terlarang, tetapi bot gagal mengeluarkan anggota. Periksa izin admin bot.'
-                  : 'Tautan terlarang. Anggota dikeluarkan dari grup.'
-                : 'Tautan terlarang di grup ini.'
-          })
-          .catch(() => undefined);
-        void api
-          .sendAudit([
-            {
-              group_jid: jid,
-              actor_jid: sender || 'unknown',
-              action:
-                decision === 'kick'
-                  ? kickFailed
-                    ? 'antilink_kick_failed'
-                    : 'antilink_kick'
-                  : 'antilink_delete',
-              target_jid: sender || null,
-              detail: kickDetail
-            }
-          ])
-          .catch(() => undefined);
+        await enforceAntiLink({
+          sock: sock as unknown as AntiLinkSock,
+          jid,
+          msgKey: msg.key,
+          sender,
+          decision,
+          sendAudit: (entries) => api.sendAudit(entries)
+        });
         return;
       }
     }
