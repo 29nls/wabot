@@ -1,20 +1,22 @@
 import { useState } from 'react';
-import { getHealth, logoutAll, type HealthData, type SessionData } from './api';
+import { getHealth, type HealthData, type SessionData } from './api';
 
-export function SettingsPage({ session, onLogout }: { session: SessionData; onLogout: () => void }) {
+export function SettingsPage({
+  session,
+  loggingOutAll,
+  logoutAllError,
+  onLogoutAllRequest
+}: {
+  session: SessionData;
+  loggingOutAll: boolean;
+  logoutAllError: string | null;
+  onLogoutAllRequest: () => void;
+}) {
   const [health, setHealth] = useState<HealthData | null>(null);
-  const [loggingOutAll, setLoggingOutAll] = useState(false);
 
   async function loadHealth() {
     const result = await getHealth();
     if (result.status === 200 && result.body?.ok) setHealth(result.body.data);
-  }
-
-  async function handleLogoutAll() {
-    setLoggingOutAll(true);
-    await logoutAll(session.csrf_token);
-    setLoggingOutAll(false);
-    onLogout();
   }
 
   return (
@@ -42,10 +44,15 @@ export function SettingsPage({ session, onLogout }: { session: SessionData; onLo
       <p className="disclaimer">
         Wabot memakai protokol WhatsApp Web tidak resmi. Gunakan nomor khusus bot.
       </p>
+      {logoutAllError ? (
+        <p className="form-error page-error" role="alert">
+          {logoutAllError}
+        </p>
+      ) : null}
       <button
         type="button"
         className="ghost-button"
-        onClick={() => void handleLogoutAll()}
+        onClick={onLogoutAllRequest}
         disabled={loggingOutAll}
       >
         {loggingOutAll ? 'Mencabut...' : 'Keluar dari semua perangkat'}
