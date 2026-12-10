@@ -8,7 +8,7 @@ Reading this as: an operator console for a single WhatsApp group bot owner, in a
 
 Wabot is a small control room, not a growth dashboard. The interface should feel like a well-kept operations ledger: direct labels, visible state, and enough character that it does not look like a generic admin template. The primary user is one owner who needs to know whether the Worker, database, and bot session are healthy before touching group settings.
 
-Continuance is the reference for the sign system, not for a full light-theme takeover. Borrow its square status markers, segmented loading bar, and wide-tracked uppercase mono labels for metadata. Keep Wabot paper, ink, moss, and amber tokens. Do not copy Continuance assets, copy, logo, barcode, or its sparse marketing-page composition into the operator console.
+Santioni Spirits is the reference for the dark stage: near-black canvas, warm off-white ink, crimson reserved for primary action and attention. Borrow the mood and token discipline only. Do not copy its 3D scenes, bottle or cathedral imagery, proprietary fonts (Charles Rosie, GT Era Text, PP Nikkei Maru), copy, or slogan. Continuance remains the reference for the sign system: square markers, segmented loading, wide-tracked mono labels. Owner permission to reuse reference material was noted, but the implementation stays inside Wabot tokens so the console remains a private operator tool, not a brand clone.
 
 ## Palette
 
@@ -19,7 +19,7 @@ Three core colors plus one accent.
 - Moss: `#1f5a45` for primary actions and healthy state. It is darker than a generic success green so it can carry white text at AA contrast.
 - Accent: `#a8792a` for focus, small labels, and the active edge. Amber is used sparingly because it marks attention, not decoration.
 
-Dark mode uses the same roles with `#0e1712` paper, `#e9e5d8` ink, `#8cc7a6` action, and `#e0b45b` accent. The introduction panel keeps a deeper green surface in both modes so the login screen has a stable identity.
+Dark mode uses the Santioni stage with `#121212` paper, `#f0f0f0` ink, `#8cc7a6` healthy state, `#e5534b` accent, and crimson `#c82924` for the primary button. Panel fields use `#1d1d1d` on the `#121212` canvas. The introduction panel always uses the dark stage in both modes so the login screen has a stable identity. Healthy state is carried by `--ok`, separate from `--button`, so health stays green even when the primary action is crimson.
 
 Reason: the palette should read as a private operations tool with a paper trail, not a SaaS marketing page.
 
@@ -28,6 +28,7 @@ Reason: the palette should read as a private operations tool with a paper trail,
 - Display: `Iowan Old Style`, `Palatino Linotype`, Palatino, Georgia, serif. The serif headline gives the console a human, editorial voice and prevents the all-sans admin look.
 - Interface: `Segoe UI Variable`, `Segoe UI`, `Helvetica Neue`, Arial, sans-serif. System UI type keeps forms legible and avoids a network font dependency.
 - Labels and identifiers: `Cascadia Mono`, `SFMono-Regular`, Consolas, monospace. Monospace is limited to small labels and status metadata, not headlines. Section kickers use a square amber marker; brand lines use a square current-color marker. Group JIDs use mono so identifiers scan as data, not prose.
+- Font substitution: the Santioni display face is proprietary, so its role is carried by the system serif stack above. No external webfont is loaded; the private dashboard stays free of third-party font requests.
 
 Reason: the product handles operational state and short instructions. The type pairing separates the human-facing introduction from the precise system labels without turning the page into a fake terminal.
 
@@ -68,4 +69,4 @@ Empty states use plain language and do not invent numbers. The dashboard never s
 
 ## Anti Slop Notes
 
-The ledger rows are an identity motif, not a background grid. The amber accent appears on focus, small labels, and status warnings, not on every surface. Status markers are squares, following the Continuance reference, while healthy state remains moss and warnings remain amber. There are no gradients except the hairline cuts that segment the loading line, no glass panels, glows, pill-shaped controls, or icon set decorations. The interface uses native controls with visible focus states and a minimum 44px target.
+The ledger rows are an identity motif, not a background grid. The amber accent appears on focus, small labels, and status warnings, not on every surface. Status markers are squares, following the Continuance reference, while healthy state remains green and warnings remain amber. There are no gradients except the hairline cuts that segment the loading line, no glass panels, glows, pill-shaped controls, or icon set decorations. The interface uses native controls with visible focus states and a minimum 44px target. Antislop was run in DURING mode as a session override for this redesign; the project-local antislop skill files referenced by `CLAUDE.md` are absent from this checkout, so the diagnostic followed the installed `web-app-improvements` and `claude-design` skills instead.
