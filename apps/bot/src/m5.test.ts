@@ -145,6 +145,39 @@ describe('scheduler', () => {
     stop();
   });
 
+  it('kirim menggantung timeout 15 dtk lalu report false, tick berikut jalan (r-182)', async () => {
+    const api = {
+      getSchedules: vi.fn(async () => ({
+        schedules: [{ id: 'sm_hang', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }]
+      })),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async () => ({})),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const hangingSock = {
+      sendMessage: vi.fn(() => new Promise<never>(() => undefined)),
+      ev: { on: () => undefined },
+      user: { id: '6281@s.whatsapp.net' }
+    };
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => hangingSock as never,
+      log: () => undefined,
+      intervalMs: 1000
+    });
+
+    // Tick pertama menggantung di sendMessage sampai withTimeout 15 dtk.
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(api.reportExecuted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(api.reportExecuted).toHaveBeenCalledWith('sm_hang', false);
+
+    // Single-flight tidak lagi terblokir: tick berikutnya mencoba kirim lagi.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(hangingSock.sendMessage.mock.calls.length).toBeGreaterThanOrEqual(2);
+    stop();
+  });
+
   it('melewati tick yang tumpang tindih (single-flight)', async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
