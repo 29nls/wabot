@@ -214,15 +214,19 @@ export function createBotApiClient(options: BotApiClientOptions) {
         action: string;
         target_jid?: string | null;
         detail?: string | null;
-      }>
+      }>,
+      idempotencyKey: string = `audit-${crypto.randomUUID()}`
     ): Promise<unknown> {
-      return request('/api/bot/audit', { entries });
+      // Key dibuat sekali per panggilan; retry internal request() memakai
+      // header yang sama sehingga worker dapat dedup batch yang terkirim ulang.
+      return request('/api/bot/audit', { entries }, { 'Idempotency-Key': idempotencyKey });
     },
 
     async sendEvents(
-      entries: Array<{ level: string; scope: string; message: string; meta?: string | null }>
+      entries: Array<{ level: string; scope: string; message: string; meta?: string | null }>,
+      idempotencyKey: string = `events-${crypto.randomUUID()}`
     ): Promise<unknown> {
-      return request('/api/bot/events', { entries });
+      return request('/api/bot/events', { entries }, { 'Idempotency-Key': idempotencyKey });
     },
 
     async getSchedules(): Promise<{
