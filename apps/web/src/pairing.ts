@@ -3,6 +3,11 @@
 
 export const PAIR_CODE_TTL_MS = 120 * 1000;
 export const PAIR_REQUEST_TTL_MS = 10 * 60 * 1000;
+// Lease klaim pairing: sesudah klaim, permintaan 'dispatched' bisa diklaim
+// ulang setelah lease lewat bila bot gagal requestPairingCode/reportCode
+// (r-159). attempts membatasi total klaim agar tidak dikerjakan selamanya.
+export const PAIR_CLAIM_LEASE_MS = 60 * 1000;
+export const PAIR_MAX_CLAIM_ATTEMPTS = 5;
 export const PAIR_COOLDOWN_MS = 30 * 1000;
 export const PAIR_LIMIT = 3;
 export const PAIR_WINDOW_MS = 15 * 60 * 1000;

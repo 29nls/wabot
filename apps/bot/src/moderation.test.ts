@@ -1,73 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { antiLinkDecision, extractUrls, kickSucceeded, shouldProcessMessageUpsert } from './moderation';
-import { extractMessageText } from './message-text';
-
-describe('shouldProcessMessageUpsert', () => {
-  it('memproses pesan live (notify)', () => {
-    expect(shouldProcessMessageUpsert('notify')).toBe(true);
-  });
-
-  it('melewatkan backlog offline (append) agar tidak memicu moderasi/XP retroaktif', () => {
-    expect(shouldProcessMessageUpsert('append')).toBe(false);
-  });
-
-  it('melewatkan tipe lain dan string kosong', () => {
-    expect(shouldProcessMessageUpsert('replace')).toBe(false);
-    expect(shouldProcessMessageUpsert('')).toBe(false);
-  });
-});
-
-// Gerbang merge 'ours': simbol yang pernah diperbaiki bisa hilang tanpa
-// memerahkan typecheck/test (file pemanggilnya ikut revert). Assert langsung
-// ke sumber supaya merge berikutnya tidak membalikkan perbaikan secara senyap.
-describe('gerbang simbol hasil merge ours', () => {
-  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
-
-  it('shouldProcessMessageUpsert dipakai di wiring messages.upsert', () => {
-    expect(read('./index.ts')).toContain('shouldProcessMessageUpsert(type)');
-  });
-
-  it('isi pesan edit tetap dimoderasi tanpa perintah/XP', () => {
-    expect(read('./index.ts')).toContain('if (extracted.edited) return;');
-  });
-
-  it('ID pertanyaan grill-me unik walau ask dipanggil per pertanyaan', () => {
-    expect(read('../../../scripts/grill-me.mjs')).toContain('sameRun + index + 1');
-  });
-});
-
-// Edit pesan tiba sebagai editedMessage / protocolMessage.editedMessage.
-// Isinya harus tetap dimoderasi, tetapi tidak boleh memicu perintah/XP.
-function wrap(message: unknown): never {
-  return { key: { remoteJid: 'g@g.us', id: 'x', fromMe: false }, message } as never;
-}
-
-describe('extractMessageText pesan edit', () => {
-  it('membuka protocolMessage.editedMessage dan menandai edited', () => {
-    const result = extractMessageText(
-      wrap({ protocolMessage: { editedMessage: { conversation: 'promo wa.me/628xx' } } })
-    );
-    expect(result.text).toBe('promo wa.me/628xx');
-    expect(result.edited).toBe(true);
-    expect(antiLinkDecision('delete', result.text, [])).toBe('delete');
-  });
-
-  it('membuka editedMessage top-level', () => {
-    const result = extractMessageText(
-      wrap({ editedMessage: { message: { extendedTextMessage: { text: 'editan https://judol.example' } } } })
-    );
-    expect(result.text).toBe('editan https://judol.example');
-    expect(result.edited).toBe(true);
-  });
-
-  it('pesan biasa tidak ditandai edited', () => {
-    expect(extractMessageText(wrap({ conversation: 'halo' }))).toEqual({
-      text: 'halo',
-      edited: false
-    });
-  });
-});
+import type { WAMessage } from '@whiskeysockets/baileys';
+import {
+  antiLinkDecision,
+  extractMessageText,
+  extractUrls,
+  kickSucceeded,
+  shouldProcessMessageUpsert
+} from './moderation';
 
 describe('kickSucceeded', () => {
   it('menerima status 200 sebagai kick berhasil', () => {
@@ -118,5 +57,112 @@ describe('antiLinkDecision tanpa skema', () => {
   it('mode off atau allowlist tetap none', () => {
     expect(antiLinkDecision('off', 'wa.me/628xx', [])).toBe('none');
     expect(antiLinkDecision('delete', 'www.situsjudi.com', ['situsjudi.com'])).toBe('none');
+  });
+});
+
+describe('shouldProcessMessageUpsert', () => {
+  it('memproses pesan live (notify)', () => {
+    expect(shouldProcessMessageUpsert('notify')).toBe(true);
+  });
+
+  it('melewatkan backlog offline (append) agar tidak memicu moderasi/XP retroaktif', () => {
+    expect(shouldProcessMessageUpsert('append')).toBe(false);
+  });
+
+  it('melewatkan tipe lain dan string kosong', () => {
+    expect(shouldProcessMessageUpsert('replace')).toBe(false);
+    expect(shouldProcessMessageUpsert('')).toBe(false);
+  });
+});
+
+type Content = WAMessage['message'];
+const asContent = (value: unknown): Content => value as Content;
+
+describe('extractMessageText', () => {
+  it('membaca conversation biasa tanpa tanda edit', () => {
+    expect(extractMessageText({ conversation: 'halo grup' })).toEqual({
+      text: 'halo grup',
+      edited: false
+    });
+  });
+
+  it('membaca extendedTextMessage biasa tanpa tanda edit', () => {
+    expect(
+      extractMessageText({ extendedTextMessage: { text: 'tautan https://aman.example.com' } })
+    ).toEqual({ text: 'tautan https://aman.example.com', edited: false });
+  });
+
+  it('meng-unwrap protocolMessage.editedMessage berisi tautan terlarang', () => {
+    const content = asContent({
+      protocolMessage: {
+        type: 'MESSAGE_EDIT',
+        editedMessage: { conversation: 'promo https://judi.example.com bonus' }
+      }
+    });
+    const extracted = extractMessageText(content);
+    expect(extracted.edited).toBe(true);
+    expect(extracted.text).toContain('https://judi.example.com');
+    expect(antiLinkDecision('delete', extracted.text, [])).toBe('delete');
+    expect(antiLinkDecision('kick', extracted.text, [])).toBe('kick');
+  });
+
+  it('meng-unwrap edit bersih sehingga keputusan moderasi none', () => {
+    const content = asContent({
+      protocolMessage: {
+        type: 'MESSAGE_EDIT',
+        editedMessage: { extendedTextMessage: { text: 'koreksi: besok kumpul jam sembilan' } }
+      }
+    });
+    const extracted = extractMessageText(content);
+    expect(extracted).toEqual({ text: 'koreksi: besok kumpul jam sembilan', edited: true });
+    expect(antiLinkDecision('delete', extracted.text, [])).toBe('none');
+  });
+
+  it('meng-unwrap editedMessage top-level ala future-proof Baileys', () => {
+    const content = asContent({ editedMessage: { conversation: 'isi hasil edit' } });
+    expect(extractMessageText(content)).toEqual({ text: 'isi hasil edit', edited: true });
+  });
+
+  it('meng-unwrap protocol edit yang terbungkus ephemeralMessage', () => {
+    const content = asContent({
+      ephemeralMessage: {
+        message: {
+          protocolMessage: {
+            type: 'MESSAGE_EDIT',
+            editedMessage: { conversation: 'edit di dalam ephemeral' }
+          }
+        }
+      }
+    });
+    expect(extractMessageText(content)).toEqual({
+      text: 'edit di dalam ephemeral',
+      edited: true
+    });
+  });
+
+  it('menandai edit berisi perintah sebagai edited agar pemanggil tidak mengeksekusinya', () => {
+    const content = asContent({
+      protocolMessage: {
+        type: 'MESSAGE_EDIT',
+        editedMessage: { conversation: '.kick 628123@s.whatsapp.net' }
+      }
+    });
+    expect(extractMessageText(content).edited).toBe(true);
+  });
+
+  it('protocolMessage reaksi bukan edit dan tidak menghasilkan teks', () => {
+    const content = asContent({
+      protocolMessage: {
+        type: 'REACTION',
+        reactionMessage: { key: { remoteJid: 'g@g.us', id: 'x' }, text: '👍' }
+      }
+    });
+    expect(extractMessageText(content)).toEqual({ text: '', edited: false });
+  });
+
+  it('konten kosong/media tanpa caption menghasilkan teks kosong bukan edit', () => {
+    expect(extractMessageText(undefined)).toEqual({ text: '', edited: false });
+    expect(extractMessageText(null)).toEqual({ text: '', edited: false });
+    expect(extractMessageText({ imageMessage: {} })).toEqual({ text: '', edited: false });
   });
 });

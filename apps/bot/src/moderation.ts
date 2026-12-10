@@ -1,3 +1,5 @@
+import type { WAMessage } from '@whiskeysockets/baileys';
+
 // TLD yang cukup umum untuk dikenali tanpa skema. Sengaja konservatif supaya
 // pesan biasa (nama file, nomor versi) tidak ikut dihapus.
 const COMMON_TLDS = [
@@ -121,4 +123,54 @@ export class SpamTracker {
     if (userJid) this.windows.delete(userJid);
     else this.windows.clear();
   }
+}
+
+export interface ExtractedMessageText {
+  text: string;
+  edited: boolean;
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function contentText(content: Record<string, unknown> | undefined): string {
+  if (!content) return '';
+  if (typeof content.conversation === 'string') return content.conversation;
+  const extended = recordOf(content.extendedTextMessage);
+  return typeof extended?.text === 'string' ? extended.text : '';
+}
+
+// Wrapper future-proof yang dibuka Baileys pada normalizeMessageContent.
+// Pesan hasil edit tiba sebagai editedMessage top-level maupun
+// protocolMessage.editedMessage; keduanya wajib di-unwrap agar isi edit
+// diperiksa moderasi, bukan lolos membawa tautan terlarang.
+const WRAPPER_KEYS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage'
+] as const;
+
+export function extractMessageText(content: WAMessage['message']): ExtractedMessageText {
+  let current = recordOf(content);
+  let edited = false;
+  for (let i = 0; i < 5; i++) {
+    if (!current) break;
+    const node = current;
+    const protocol = recordOf(node.protocolMessage);
+    const editedContent = recordOf(node.editedMessage) ?? recordOf(protocol?.editedMessage);
+    if (editedContent) {
+      edited = true;
+      current = editedContent;
+      continue;
+    }
+    const wrapperKey = WRAPPER_KEYS.find((key) => recordOf(node[key]));
+    if (!wrapperKey) break;
+    current = recordOf(recordOf(node[wrapperKey])?.message);
+  }
+  return { text: contentText(current), edited };
 }

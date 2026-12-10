@@ -14,9 +14,11 @@ import {
 } from './auth';
 import { SCHEMA_VERSION, ensureSchema } from './schema';
 import {
+  PAIR_CLAIM_LEASE_MS,
   PAIR_CODE_TTL_MS,
   PAIR_COOLDOWN_MS,
   PAIR_LIMIT,
+  PAIR_MAX_CLAIM_ATTEMPTS,
   PAIR_REQUEST_TTL_MS,
   PAIR_WINDOW_MS,
   canTransition,
@@ -2096,25 +2098,44 @@ app.post('/api/bot/pair-requests/claim', async (c) => {
   const now = Date.now();
   const id = botId(c.env);
 
+  // Sweep TTL hanya untuk pending/code_ready: 'dispatched' kini memakai
+  // lease klaim di bawah (expires_at = tenggat lease), dan hanya kedaluwarsa
+  // bila attempts sudah habis — bukan setiap lease lewat.
   await c.env.DB.prepare(
     `UPDATE pair_requests SET status = 'expired', code = NULL, completed_at = ?2
-     WHERE bot_id = ?1 AND status IN ('pending','dispatched','code_ready')
+     WHERE bot_id = ?1 AND status IN ('pending','code_ready')
        AND expires_at IS NOT NULL AND expires_at <= ?2`
   )
     .bind(id, now)
     .run();
 
+  // Lease klaim (r-159): permintaan 'dispatched' yang kode-nya gagal
+  // dikirim/dilaporkan bot bisa diklaim ulang sesudah lease lewat, sampai
+  // batas attempts. Sesudah attempts habis dan lease terakhir lewat,
+  // permintaan kedaluwarsa agar tidak menggantung sampai TTL awal.
+  // Catatan: sejak klaim pertama, expires_at menjadi tenggat lease
+  // (bukan lagi TTL absolut sejak pembuatan); attempts adalah batas umur.
+  await c.env.DB.prepare(
+    `UPDATE pair_requests SET status = 'expired', code = NULL, completed_at = ?2
+     WHERE bot_id = ?1 AND status = 'dispatched' AND attempts >= ?3
+       AND expires_at IS NOT NULL AND expires_at <= ?2`
+  )
+    .bind(id, now, PAIR_MAX_CLAIM_ATTEMPTS)
+    .run();
+
   const row = await c.env.DB.prepare(
     `UPDATE pair_requests
-     SET status = 'dispatched', attempts = attempts + 1
+     SET status = 'dispatched', attempts = attempts + 1, expires_at = ?4
      WHERE id = (
        SELECT id FROM pair_requests
-       WHERE bot_id = ?1 AND status = 'pending'
+       WHERE bot_id = ?1 AND attempts < ?3
+         AND (status = 'pending'
+              OR (status = 'dispatched' AND expires_at IS NOT NULL AND expires_at <= ?2))
        ORDER BY created_at ASC LIMIT 1
      )
      RETURNING id, phone_number, status, attempts, created_at, expires_at`
   )
-    .bind(id)
+    .bind(id, now, PAIR_MAX_CLAIM_ATTEMPTS, now + PAIR_CLAIM_LEASE_MS)
     .first<{
       id: string;
       phone_number: string;

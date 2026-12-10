@@ -3,7 +3,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
 import { createBotApiClient, BotApiError } from './api-client';
-import { backoffDelay, shouldExitForSocketSilence } from './backoff';
+import {
+  backoffDelay,
+  nextStaleCloseCount,
+  shouldExitForSocketSilence,
+  shouldResetStaleCreds
+} from './backoff';
 import { useAtomicAuthState } from './auth-state';
 import { acquireAuthLock } from './auth-lock';
 import { deleteAuthDir } from './atomic-file';
@@ -14,7 +19,13 @@ import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
 import { answerGame, cancelAllGameSessions, startGame } from './games';
 import { startScheduler } from './scheduler';
-import { antiLinkDecision, kickSucceeded, shouldProcessMessageUpsert, SpamTracker } from './moderation';
+import {
+  antiLinkDecision,
+  extractMessageText,
+  kickSucceeded,
+  shouldProcessMessageUpsert,
+  SpamTracker
+} from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce, debouncedSyncGroups } from './group-sync';
@@ -26,6 +37,7 @@ import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './modera
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
 import { MessageDedup, messageDedupKey } from './message-dedup';
+import { PerGroupMessageQueue } from './message-queue';
 import { formatLevelText, formatTopText, kickCommand, resolveKickTarget, type LevelMember } from './level-top-kick';
 
 interface GroupSettings {
@@ -136,10 +148,12 @@ async function main(): Promise<void> {
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
   const messageDedup = new MessageDedup();
+  const messageQueue = new PerGroupMessageQueue();
   const spamWarnCooldownUntil = new Map<string, number>();
   const localMutes = new Map<string, number>();
   let flushingXp = false;
   let reconnectAttempt = 0;
+  let staleCloseCount = 0;
   let stopped = false;
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
@@ -379,8 +393,10 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const extracted = extractMessageText(msg);
-    const text = extracted.text;
+    const extracted = extractMessageText(msg.message);
+    // Edit hanya memakai teks unwrap-nya untuk moderasi; pesan normal tetap
+    // memakai messageText agar caption media berhenti lolos anti-link.
+    const text = extracted.edited ? extracted.text : messageText(msg);
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
@@ -554,7 +570,16 @@ async function main(): Promise<void> {
           id: msg.key?.id
         });
         if (dedupKey && !messageDedup.checkAndAdd(dedupKey)) continue;
-        void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
+        // Serial per remoteJid (r-163): pesan satu grup urut datang,
+        // grup lain konkuren. Tanpa JID tidak ada grup untuk diseriali.
+        const remoteJid = msg.key?.remoteJid;
+        if (remoteJid) {
+          void messageQueue.enqueue(remoteJid, () =>
+            runGuarded('handleMessage', () => handleMessage(sock, msg), log)
+          );
+        } else {
+          void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
+        }
       }
     });
 
@@ -598,6 +623,7 @@ async function main(): Promise<void> {
 
       if (connection === 'open') {
         reconnectAttempt = 0;
+        staleCloseCount = 0;
         pairing.stop();
         const me = state.creds.me?.id;
         log('socket WhatsApp terhubung');
@@ -665,6 +691,21 @@ async function main(): Promise<void> {
         // memicu connection 'open' -> status dilaporkan 'connected' ke dashboard.
         pairing.stop();
         log('kode pairing dipakai; menunggu login selesai');
+      }
+
+      // Reset kredensial basi (r-104): N close 405/408 beruntun tanpa open
+      // pada creds tak-terdaftar berarti ephemeral key sudah tidak bisa
+      // dipakai requestPairingCode berikutnya. Hapus auth dir tepat satu
+      // kali (counter direset) agar reconnect memakai key bersih. Jalur
+      // restartRequired di atas tidak disentuh: ia memang menunggu login.
+      staleCloseCount = nextStaleCloseCount(staleCloseCount, {
+        statusCode,
+        registered: Boolean(state.creds.registered)
+      });
+      if (shouldResetStaleCreds(staleCloseCount)) {
+        staleCloseCount = 0;
+        void deleteAuthDir(env.authDir);
+        log('kredensial pairing basi direset setelah close beruntun; ephemeral key baru');
       }
 
       const delay = backoffDelay(reconnectAttempt);

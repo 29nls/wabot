@@ -1,4 +1,7 @@
 import type { WASocket } from '@whiskeysockets/baileys';
+import { withTimeout } from './pairing';
+
+export const SCHEDULE_SEND_TIMEOUT_MS = 15_000;
 
 export interface SchedulerDeps {
   api: ReturnType<typeof import('./api-client').createBotApiClient>;
@@ -40,7 +43,14 @@ export function startScheduler(deps: SchedulerDeps): () => void {
           // (at-least-once, bukan at-most-once seperti klaim lama).
           const claim = await api.claimSchedule(s.id);
           if (!claim.claimed) continue;
-          await sck.sendMessage(s.group_jid, { text: s.message });
+          // Timeout per kirim (r-182): guard single-flight tick berarti satu
+          // sendMessage menggantung memblokir semua tick berikutnya.
+          // Timeout dilempar sebagai gagal kirim -> reportExecuted(false).
+          await withTimeout(
+            sck.sendMessage(s.group_jid, { text: s.message }),
+            SCHEDULE_SEND_TIMEOUT_MS,
+            'kirim jadwal timeout'
+          );
           sent = true;
           await api.reportExecuted(s.id, true);
         } catch (err) {
