@@ -23,6 +23,7 @@ import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded, type GroupM
 import { handleParticipants as handleParticipantsEvent } from './participants';
 import { messageText } from './message-text';
 import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
+import { installProcessGuards, runGuarded } from './process-guard';
 
 interface GroupSettings {
   prefix: string;
@@ -104,6 +105,7 @@ function parseAllowlist(raw: string): string[] {
 }
 
 async function main(): Promise<void> {
+  installProcessGuards(process, log);
   const env = readEnv(process.env);
   // Satu proses per authDir: dua instans (systemd + dev manual) dengan creds
   // yang sama akan saling menimpa creds.json/keys.json karena serialisasi
@@ -230,13 +232,13 @@ async function main(): Promise<void> {
       (item) => item.enabled && item.trigger.toLowerCase() === command.name
     );
     if (custom) {
-      await sock.sendMessage(jid, { text: custom.response });
+      await sock.sendMessage(jid, { text: custom.response }).catch(() => log('sendMessage gagal'));
       return;
     }
 
     if (command.name === 'poll') {
       if (!(await sendPoll(sock, jid, command.rawArgs))) {
-        await sock.sendMessage(jid, { text: 'Format: .poll "Pertanyaan" "Opsi A" "Opsi B"' });
+        await sock.sendMessage(jid, { text: 'Format: .poll "Pertanyaan" "Opsi A" "Opsi B"' }).catch(() => log('sendMessage gagal'));
       }
       return;
     }
@@ -252,7 +254,7 @@ async function main(): Promise<void> {
               : result === 'too_large'
                 ? 'Media maksimal 5 MB.'
                 : 'Media tidak bisa dijadikan stiker.'
-        });
+        }).catch(() => log('sendMessage gagal'));
       }
       return;
     }
@@ -262,12 +264,12 @@ async function main(): Promise<void> {
         void sock.sendMessage(jid, { text: 'Waktu habis. Kata tidak terjawab.' });
       });
       if (!started.isNew) {
-        await sock.sendMessage(jid, { text: 'Masih ada ronde berjalan. Jawab dulu.' });
+        await sock.sendMessage(jid, { text: 'Masih ada ronde berjalan. Jawab dulu.' }).catch(() => log('sendMessage gagal'));
         return;
       }
       await sock.sendMessage(jid, {
         text: `Tebak kata ${started.word.length} huruf. Waktu 60 detik. Jawab dengan .jawab <kata>`
-      });
+      }).catch(() => log('sendMessage gagal'));
       return;
     }
 
@@ -276,16 +278,16 @@ async function main(): Promise<void> {
       if (!guess) return;
       const result = answerGame(jid, guess, msg.key.participant ?? '');
       if (result === 'none') {
-        await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' });
+        await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' }).catch(() => log('sendMessage gagal'));
       } else if (result === 'wrong') {
         // Bedakan "salah kata" dari "bukan pembuka ronde" supaya anggota lain
         // tidak menebak kata yang benar berulang kali tanpa pernah menang.
         await sock.sendMessage(jid, {
           text: 'Salah, atau ronde ini dibuka anggota lain. Hanya pembuka ronde yang bisa menjawab.'
-        });
+        }).catch(() => log('sendMessage gagal'));
       } else {
         const awardXp = group.settings.xp_enabled === 1;
-        await sock.sendMessage(jid, { text: awardXp ? 'Benar! +25 XP' : 'Benar!' });
+        await sock.sendMessage(jid, { text: awardXp ? 'Benar! +25 XP' : 'Benar!' }).catch(() => log('sendMessage gagal'));
         const userJid = msg.key.participant;
         if (awardXp && userJid) {
           const key = `game-${jid}-${userJid}-${Date.now()}`;
@@ -297,19 +299,19 @@ async function main(): Promise<void> {
     }
 
     if (command.name === 'ping') {
-      await sock.sendMessage(jid, { text: 'pong' });
+      await sock.sendMessage(jid, { text: 'pong' }).catch(() => log('sendMessage gagal'));
       return;
     }
 
     if (command.name === 'menu') {
-      await sock.sendMessage(jid, { text: `Perintah: ${COMMAND_NAMES.join(', ')}` });
+      await sock.sendMessage(jid, { text: `Perintah: ${COMMAND_NAMES.join(', ')}` }).catch(() => log('sendMessage gagal'));
       return;
     }
 
     if (command.name === 'id') {
       await sock.sendMessage(jid, {
         text: `Grup: ${jid}\nPengirim: ${msg.key.participant ?? 'unknown'}`
-      });
+      }).catch(() => log('sendMessage gagal'));
       return;
     }
 
@@ -321,14 +323,14 @@ async function main(): Promise<void> {
           member: { xp: number; level: number; message_count: number } | null;
         };
         if (!data.member) {
-          await sock.sendMessage(jid, { text: 'Belum ada data level.' });
+          await sock.sendMessage(jid, { text: 'Belum ada data level.' }).catch(() => log('sendMessage gagal'));
           return;
         }
         await sock.sendMessage(jid, {
           text: `Level ${data.member.level} • XP ${data.member.xp} • ${data.member.message_count} pesan`
-        });
+        }).catch(() => log('sendMessage gagal'));
       } catch {
-        await sock.sendMessage(jid, { text: 'Gagal mengambil level.' });
+        await sock.sendMessage(jid, { text: 'Gagal mengambil level.' }).catch(() => log('sendMessage gagal'));
       }
       return;
     }
@@ -339,15 +341,15 @@ async function main(): Promise<void> {
           members: Array<{ push_name: string | null; user_jid: string; xp: number; level: number }>;
         };
         if (!data.members.length) {
-          await sock.sendMessage(jid, { text: 'Belum ada data.' });
+          await sock.sendMessage(jid, { text: 'Belum ada data.' }).catch(() => log('sendMessage gagal'));
           return;
         }
         const lines = data.members.map(
           (m, i) => `${i + 1}. ${m.push_name ?? m.user_jid.split('@')[0]} — Lv${m.level} (${m.xp} XP)`
         );
-        await sock.sendMessage(jid, { text: `Top 5:\n${lines.join('\n')}` });
+        await sock.sendMessage(jid, { text: `Top 5:\n${lines.join('\n')}` }).catch(() => log('sendMessage gagal'));
       } catch {
-        await sock.sendMessage(jid, { text: 'Gagal mengambil leaderboard.' });
+        await sock.sendMessage(jid, { text: 'Gagal mengambil leaderboard.' }).catch(() => log('sendMessage gagal'));
       }
       return;
     }
@@ -364,7 +366,7 @@ async function main(): Promise<void> {
         }
       }
       if (!target) {
-        await sock.sendMessage(jid, { text: 'Balas pesan target atau sebut @nomor.' });
+        await sock.sendMessage(jid, { text: 'Balas pesan target atau sebut @nomor.' }).catch(() => log('sendMessage gagal'));
         return;
       }
       let metadata: { participants?: Array<{ id: string; admin?: 'admin' | 'superadmin' | null }> } | null = null;
@@ -375,18 +377,18 @@ async function main(): Promise<void> {
       }
       const sender = msg.key.participant ?? '';
       if (!sender || !metadata || !isParticipantAdmin(metadata as never, sender)) {
-        await sock.sendMessage(jid, { text: 'Hanya admin yang bisa kick.' });
+        await sock.sendMessage(jid, { text: 'Hanya admin yang bisa kick.' }).catch(() => log('sendMessage gagal'));
         return;
       }
       const botJid = sock.user?.id ?? '';
       if (!botJid || !isBotAdmin(metadata as never, botJid)) {
-        await sock.sendMessage(jid, { text: 'Bot harus jadi admin untuk kick.' });
+        await sock.sendMessage(jid, { text: 'Bot harus jadi admin untuk kick.' }).catch(() => log('sendMessage gagal'));
         return;
       }
       try {
         const result = await sock.groupParticipantsUpdate(jid, [target], 'remove');
         if (!participantUpdateSucceeded(result, target)) {
-          await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' });
+          await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' }).catch(() => log('sendMessage gagal'));
           void api
             .sendAudit([
               { group_jid: jid, actor_jid: sender, action: 'kick_failed', target_jid: target, detail: null }
@@ -394,12 +396,12 @@ async function main(): Promise<void> {
             .catch(() => undefined);
           return;
         }
-        await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` });
+        await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` }).catch(() => log('sendMessage gagal'));
         void api
           .sendAudit([{ group_jid: jid, actor_jid: sender, action: 'kick', target_jid: target, detail: null }])
           .catch(() => undefined);
       } catch {
-        await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' });
+        await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' }).catch(() => log('sendMessage gagal'));
       }
       return;
     }
@@ -546,13 +548,15 @@ async function main(): Promise<void> {
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
-      for (const msg of messages) void handleMessage(sock, msg);
+      for (const msg of messages) {
+        void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
+      }
     });
 
     sock.ev.on('groups.upsert', () => debouncedGroupSync?.schedule());
     sock.ev.on('groups.update', () => debouncedGroupSync?.schedule());
     sock.ev.on('group-participants.update', (event) => {
-      void handleParticipants(sock, event).catch(() => log('handler peserta gagal'));
+      void runGuarded('handleParticipants', () => handleParticipants(sock, event), log);
     });
 
     const pairing = startPairingLoop({
