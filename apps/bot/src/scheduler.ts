@@ -21,18 +21,31 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       for (const s of schedules) {
         const sck = sock();
         if (!sck) continue;
+        let sent = false;
         try {
           // Klaim dulu: next_run_at dimajukan sebelum kirim, sehingga crash
           // setelah kirim tidak mengirim ulang jadwal yang sama.
           const claim = await api.claimSchedule(s.id);
           if (!claim.claimed) continue;
           await sck.sendMessage(s.group_jid, { text: s.message });
+          sent = true;
           await api.reportExecuted(s.id, true);
-        } catch {
-          try {
-            await api.reportExecuted(s.id, false);
-          } catch {
-            /* ignore */
+        } catch (err) {
+          if (sent) {
+            // Kirim sudah sukses: report true yang gagal hanya dicatat.
+            // Jangan report false — worker me-reset next_run_at=now pada
+            // ok:false dan pesan yang sama akan terkirim ulang.
+            log(
+              `scheduler: kirim sukses tapi report gagal id=${s.id}: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          } else {
+            try {
+              await api.reportExecuted(s.id, false);
+            } catch {
+              log(`scheduler: report gagal kirim juga gagal id=${s.id}`);
+            }
           }
         }
       }
