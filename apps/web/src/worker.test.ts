@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
-import { signSession } from './auth';
-import { app, type Env } from './worker';
 import { signSession, type SessionPayload } from './auth';
+import { app, type Env } from './worker';
 
 function fakeDb(result: unknown = { ok: 1 }, throws = false): D1Database {
   return {

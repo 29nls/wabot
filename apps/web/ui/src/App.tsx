@@ -451,6 +451,8 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
 export function App() {
   const [path, setPath] = useState(() => window.location.pathname);
   const [view, setView] = useState<View>({ kind: 'loading' });
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
+  const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
   const loadSession = useCallback(async () => {
     setView({ kind: 'loading' });
@@ -526,6 +528,27 @@ export function App() {
     setView({ kind: 'anonymous' });
     window.history.replaceState(null, '', '/login');
     setPath('/login');
+  }
+
+  async function handleLogoutAll(csrfToken: string) {
+    setLoggingOutAll(true);
+    setLogoutAllError(null);
+
+    try {
+      const result = await logoutAll(csrfToken);
+      if (result.status === 200 || result.status === 401) {
+        goToLogin();
+        return;
+      }
+
+      setLogoutAllError(
+        result.body && !result.body.ok ? result.body.error.message : 'Tidak bisa mencabut semua sesi. Coba lagi.'
+      );
+    } catch {
+      setLogoutAllError('Tidak bisa menghubungi server. Coba lagi.');
+    } finally {
+      setLoggingOutAll(false);
+    }
   }
 
   if (view.kind === 'loading') return <LoadingScreen />;
@@ -624,7 +647,7 @@ export function App() {
   if (path === '/settings') {
     return (
       <AppShell path="/settings" version="v0.1.0" loggingOut={false} onLogout={() => { void logout(view.session.csrf_token).finally(goToLogin); }} onNavigate={navigate}>
-        <SettingsPage session={view.session} onLogout={goToLogin} />
+        <SettingsPage session={view.session} loggingOutAll={loggingOutAll} logoutAllError={logoutAllError} onLogoutAllRequest={() => void handleLogoutAll(view.session.csrf_token)} />
       </AppShell>
     );
   }
