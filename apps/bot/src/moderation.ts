@@ -22,6 +22,19 @@ export function isAllowedUrl(url: string, allowlist: string[]): boolean {
 
 export type AntiLinkAction = 'none' | 'delete' | 'kick';
 
+/**
+ * groupParticipantsUpdate mengembalikan status per peserta; '200' berarti
+ * berhasil, kode lain (mis. bot bukan admin) berarti gagal. Hasil kosong atau
+ * panggilan yang melempar juga dihitung gagal supaya kick tidak dilaporkan
+ * berhasil hanya karena tidak ada error yang terlihat.
+ */
+export function kickSucceeded(
+  results: Array<{ status: string }> | null | undefined
+): boolean {
+  if (!results || results.length === 0) return false;
+  return results.every((item) => item.status === '200');
+}
+
 export function antiLinkDecision(
   mode: 'off' | 'delete' | 'kick',
   text: string,
