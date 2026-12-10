@@ -11,3 +11,20 @@ export function backoffDelay(attempt: number, random: () => number = Math.random
   const jitter = 0.5 + random();
   return Math.max(MIN_DELAY_MS, Math.min(MAX_DELAY_MS, Math.round(base * jitter)));
 }
+
+export const SOCKET_SILENCE_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Watchdog senyap socket: proses keluar hanya bila socket yang sedang dibuat
+ * belum pernah `open` dan tak ada `connection.update` selama timeout. Socket
+ * yang sudah open boleh senyap lama secara sah, jadi tidak pernah dipicu.
+ */
+export function shouldExitForSocketSilence(args: {
+  lastUpdateAt: number;
+  opened: boolean;
+  now: number;
+  timeoutMs?: number;
+}): boolean {
+  if (args.opened) return false;
+  return args.now - args.lastUpdateAt >= (args.timeoutMs ?? SOCKET_SILENCE_TIMEOUT_MS);
+}
