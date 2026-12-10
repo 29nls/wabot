@@ -239,8 +239,12 @@ function cmdAsk(argv) {
         (q) => q.answered_by === null && q.question === normalized
       );
       if (duplicate) return;
+      // Suffix dihitung dari pertanyaan milik run ini, bukan index array argumen:
+      // `ask` dipanggil terpisah per pertanyaan dan selalu menghasilkan index 0,
+      // yang dulu menabrak ID sehingga close hanya bisa menutup entri pertama.
+      const sameRun = state.prior_questions.filter((q) => q.id.startsWith(`${id}-q`)).length;
       state.prior_questions.push({
-        id: `${id}-q${index + 1}`,
+        id: `${id}-q${sameRun + index + 1}`,
         question: normalized,
         asked_at: now.toISOString(),
         deadline,

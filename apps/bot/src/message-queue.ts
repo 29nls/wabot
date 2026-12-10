@@ -11,9 +11,10 @@ export class PerGroupMessageQueue {
     // Task tetap berjalan walau pendahulu gagal.
     const next = prev.then(task, task);
     this.chains.set(jid, next);
-    void next.finally(() => {
+    const cleanup = () => {
       if (this.chains.get(jid) === next) this.chains.delete(jid);
-    });
+    };
+    void next.then(cleanup, cleanup);
     return next;
   }
 
