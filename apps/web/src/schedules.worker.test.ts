@@ -722,3 +722,151 @@ describe('bot xp claim release', () => {
     expect(body.data).toMatchObject({ applied: false, duplicate: true });
   });
 });
+
+// r-94: kontrak crash-window scheduler. Lease klaim berlaku untuk jadwal
+// berulang maupun sekali jalan; mati antara klaim-kirim dan kirim-report
+// membuat kemunculan muncul lagi setelah lease (at-least-once).
+describe('scheduler crash-window lease (r-94)', () => {
+  const LEASE_MS = 5 * 60 * 1000;
+
+  interface SchedRow {
+    id: string;
+    repeat_sec: number;
+    next_run_at: number;
+    enabled: number;
+  }
+
+  function statefulDb(repeatSec: number) {
+    const row: SchedRow = { id: OWN_ID, repeat_sec: repeatSec, next_run_at: NOW - 1000, enabled: 1 };
+    const db = {
+      prepare(sql: string) {
+        const call = { sql, params: [] as unknown[] };
+        const statement = {
+          bind(...params: unknown[]) {
+            call.params = params;
+            return statement;
+          },
+          async first() {
+            if (sql.includes('INSERT INTO rate_limits')) {
+              return {
+                count: 1,
+                window_start: Number(call.params[1] ?? Date.now()),
+                expires_at: Date.now() + 60_000
+              } as never;
+            }
+            if (sql.includes('SELECT session_version FROM bots')) {
+              return { session_version: 0 } as never;
+            }
+            if (sql.includes('AND enabled = 1 AND next_run_at <= ?3')) {
+              const [id, botIdParam, nowParam] = call.params as [string, string, number];
+              return id === row.id && botIdParam === 'bot_1' && row.enabled === 1 && row.next_run_at <= nowParam
+                ? ({ ...row } as never)
+                : null;
+            }
+            if (sql.includes('FROM scheduled_messages WHERE id = ?1 AND bot_id = ?2')) {
+              const [id, botIdParam] = call.params as [string, string];
+              return id === row.id && botIdParam === 'bot_1' ? ({ ...row } as never) : null;
+            }
+            return null as never;
+          },
+          async run() {
+            if (sql.includes('UPDATE scheduled_messages SET next_run_at = ?3, last_run_at = ?2, updated_at = ?2') && sql.includes('WHERE id = ?1 AND next_run_at = ?4')) {
+              const [id, _now, nextRunAt, expectedNext] = call.params as [string, number, number, number];
+              if (id === row.id && row.next_run_at === expectedNext) {
+                row.next_run_at = nextRunAt;
+                return { success: true, meta: { changes: 1 } } as never;
+              }
+              return { success: true, meta: { changes: 0 } } as never;
+            }
+            if (sql.includes('UPDATE scheduled_messages SET last_run_at = ?2, next_run_at = ?3, enabled = ?4')) {
+              const [id, _now, nextRunAt, enabled] = call.params as [string, number, number, number];
+              if (id === row.id) {
+                row.next_run_at = nextRunAt;
+                row.enabled = enabled;
+              }
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            if (sql.includes('UPDATE scheduled_messages SET last_run_at = ?2, next_run_at = ?3, enabled = 1')) {
+              const [id, _now, nextRunAt] = call.params as [string, number, number];
+              if (id === row.id) row.next_run_at = nextRunAt;
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            if (sql.includes('UPDATE scheduled_messages SET last_run_at = ?2, next_run_at = ?3, updated_at = ?2')) {
+              const [id, _now, nextRunAt] = call.params as [string, number, number];
+              if (id === row.id) row.next_run_at = nextRunAt;
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            return { success: true, meta: { changes: 1 } } as never;
+          },
+          async all() {
+            return { results: [] } as never;
+          }
+        };
+        return statement;
+      },
+      async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+        return Promise.all(statements.map((statement) => statement.run()));
+      }
+    } as unknown as D1Database;
+    return { db, row };
+  }
+
+  async function claim(db: D1Database): Promise<{ claimed: boolean }> {
+    const response = await jsonRequest(
+      `/api/bot/schedules/${OWN_ID}/claim`,
+      { method: 'POST', headers: botHeaders(), body: '{}' },
+      db
+    );
+    const body = (await response.json()) as { data: { claimed: boolean } };
+    return body.data;
+  }
+
+  it.each([0, 3600])(
+    'mati antara klaim dan kirim (repeat_sec=%s): kemunculan muncul lagi setelah lease',
+    async (repeatSec) => {
+      const fake = statefulDb(repeatSec);
+      const t0 = Date.now();
+      expect((await claim(fake.db)).claimed).toBe(true);
+      // Lease belum lewat: tidak bisa diklaim lagi.
+      expect((await claim(fake.db)).claimed).toBe(false);
+      // Lewati lease: bisa diklaim lagi (kemunculan tidak hilang).
+      fake.row.next_run_at = t0;
+      expect((await claim(fake.db)).claimed).toBe(true);
+    }
+  );
+
+  it.each([0, 3600])(
+    'mati antara kirim dan report (repeat_sec=%s): setelah lease bisa dikirim ulang',
+    async (repeatSec) => {
+      const fake = statefulDb(repeatSec);
+      expect((await claim(fake.db)).claimed).toBe(true);
+      // Kirim terjadi di bot; report tidak pernah tiba (kecelakaan).
+      fake.row.next_run_at = Date.now() - 1;
+      expect((await claim(fake.db)).claimed).toBe(true);
+      expect(fake.row.next_run_at).toBeGreaterThan(Date.now());
+      expect(fake.row.next_run_at).toBeLessThanOrEqual(Date.now() + LEASE_MS + 5_000);
+    }
+  );
+
+  it('report sukses berulang sesudah klaim lease memajukan repeat, bukan lease', async () => {
+    const fake = statefulDb(3600);
+    expect((await claim(fake.db)).claimed).toBe(true);
+    const before = Date.now();
+    const response = await jsonRequest(
+      `/api/bot/schedules/${OWN_ID}/executed`,
+      { method: 'POST', headers: botHeaders(), body: JSON.stringify({ ok: true }) },
+      fake.db
+    );
+    const body = (await response.json()) as { data: { next_run_at: number; enabled: boolean } };
+    expect(response.status).toBe(200);
+    expect(body.data.enabled).toBe(true);
+    expect(body.data.next_run_at).toBeGreaterThanOrEqual(before + 3600 * 1000 - 5_000);
+    expect(fake.row.next_run_at).toBe(body.data.next_run_at);
+  });
+
+  it('klaim kedua sebelum lease berakhir ditolak walau jadwal berulang', async () => {
+    const fake = statefulDb(3600);
+    expect((await claim(fake.db)).claimed).toBe(true);
+    expect((await claim(fake.db)).claimed).toBe(false);
+  });
+});

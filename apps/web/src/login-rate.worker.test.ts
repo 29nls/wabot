@@ -1,10 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
 import { hashPassword } from './auth';
 import { app, type Env } from './worker';
 
 // r-74: rem global login + bucket IP-absen terpisah.
 // Fake D1 meniru semantik consumeRateLimit: counter per key dalam window.
+// Waktu dibekukan agar 31 login berurutan (PBKDF2 100k) tidak melewati
+// window 60 dtk dan membuat test flaky di suite penuh.
+const FROZEN_NOW = 1_800_000_000_000;
+let nowSpy: ReturnType<typeof vi.spyOn> | null = null;
+
+function freezeNow() {
+  nowSpy = vi.spyOn(Date, 'now').mockReturnValue(FROZEN_NOW);
+}
+
+afterEach(() => {
+  nowSpy?.mockRestore();
+  nowSpy = null;
+});
 
 const SECRET = 'secret-yang-cukup-panjang';
 const ORIGIN = { Origin: 'http://localhost' };
@@ -92,8 +105,9 @@ async function login(
 }
 
 describe('rem login global (r-74)', () => {
-  it('banyak IP berbeda tetap kena rem global setelah 30 percobaan/menit', async () => {
+  it('banyak IP berbeda tetap kena rem global setelah 30 percobaan/menit', { timeout: 120_000 }, async () => {
     const fake = makeDb();
+    freezeNow();
     const env = await makeEnv(fake.db);
     let lastStatus = 0;
     for (let i = 0; i < 31; i += 1) {
@@ -107,6 +121,7 @@ describe('rem login global (r-74)', () => {
 
   it('satu IP kena limiter per-IP (5/menit) jauh sebelum global', async () => {
     const fake = makeDb();
+    freezeNow();
     const env = await makeEnv(fake.db);
     for (let i = 0; i < 5; i += 1) {
       const response = await login(env, '198.51.100.7');
@@ -118,6 +133,7 @@ describe('rem login global (r-74)', () => {
 
   it('request tanpa header IP memakai bucket __no_ip__, bukan shared local', async () => {
     const fake = makeDb();
+    freezeNow();
     const env = await makeEnv(fake.db);
     const response = await login(env, null);
     expect(response.status).toBe(401);
@@ -127,6 +143,7 @@ describe('rem login global (r-74)', () => {
 
   it('login benar dari IP baru di bawah batas tetap berhasil', async () => {
     const fake = makeDb();
+    freezeNow();
     const env = await makeEnv(fake.db);
     const response = await login(env, '192.0.2.10', 'kata-sandi-benar');
     expect(response.status).toBe(200);

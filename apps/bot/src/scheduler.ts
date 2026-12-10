@@ -33,8 +33,11 @@ export function startScheduler(deps: SchedulerDeps): () => void {
         if (!sck) continue;
         let sent = false;
         try {
-          // Klaim dulu: next_run_at dimajukan sebelum kirim, sehingga crash
-          // setelah kirim tidak mengirim ulang jadwal yang sama.
+          // Kontrak crash-window (worker): klaim = pinjam selama lease,
+          // bukan majukan jadwal final. Mati sesudah klaim sebelum kirim:
+          // kemunculan muncul lagi setelah lease. Mati sesudah kirim
+          // sebelum report: pesan bisa terkirim ulang setelah lease
+          // (at-least-once, bukan at-most-once seperti klaim lama).
           const claim = await api.claimSchedule(s.id);
           if (!claim.claimed) continue;
           await sck.sendMessage(s.group_jid, { text: s.message });

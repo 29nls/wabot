@@ -2006,10 +2006,15 @@ app.post('/api/bot/schedules/:id/claim', async (c) => {
     .first<{ id: string; repeat_sec: number; next_run_at: number }>();
   if (!row) return ok(c, { claimed: false });
 
-  // Lease: jadwal sekali jalan tetap enabled sampai laporan sukses, tetapi
-  // tidak bisa diklaim daemon lain selama pengiriman berlangsung.
-  const nextRunAt =
-    row.repeat_sec > 0 ? now + row.repeat_sec * 1000 : now + SCHEDULE_CLAIM_LEASE_MS;
+  // Kontrak crash-window (kedua jenis jadwal = at-least-once):
+  // klaim hanya meminjam jadwal selama lease; laporan hasil yang menetapkan
+  // akhir. Mati antara klaim dan kirim: lease lewat, kemunculan muncul lagi.
+  // Mati antara kirim dan report: lease lewat, pesan terkirim ulang
+  // (duplikat mungkin, hilang tidak). Report sukses memajukan jadwal
+  // berulang / menonaktifkan sekali jalan; report gagal mengembalikan
+  // next_run_at=now supaya dicoba lagi tick berikutnya dalam masa lease
+  // maupun sesudahnya.
+  const nextRunAt = now + SCHEDULE_CLAIM_LEASE_MS;
   const result = await c.env.DB.prepare(
     `UPDATE scheduled_messages SET next_run_at = ?3, last_run_at = ?2, updated_at = ?2
      WHERE id = ?1 AND next_run_at = ?4`
