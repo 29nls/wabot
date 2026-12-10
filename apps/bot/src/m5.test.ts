@@ -6,6 +6,7 @@ import { startScheduler } from './scheduler';
 import { sendSticker } from './sticker';
 import { antiLinkDecision } from './moderation';
 import { enforceAntiLink, type AntiLinkSock } from './moderation-action';
+import sharp from 'sharp';
 
 function fakeSock(): { sock: WASocket; sendMessage: ReturnType<typeof vi.fn> } {
   const sendMessage = vi.fn(async () => undefined);
@@ -269,6 +270,33 @@ describe('sendSticker', () => {
         throw new Error('gagal');
       })
     ).resolves.toBe('error');
+  });
+
+  it('caption gambar sebagai sumber stiker menghasilkan ok', async () => {
+    const { sock, sendMessage } = fakeSock();
+    const png = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 255, g: 0, b: 0 } }
+    })
+      .png()
+      .toBuffer();
+    // Pesan pemicu adalah gambar dengan caption ".sticker": sumbernya pesan itu
+    // sendiri (bukan quoted), sesuai stickerSource di index.ts.
+    const captionMsg = {
+      key: { remoteJid: 'g@g.us', id: 'cap1', fromMe: false },
+      message: { imageMessage: { mimetype: 'image/png', caption: '.sticker' } }
+    } as never;
+    await expect(sendSticker(sock, 'g@g.us', captionMsg, async () => png)).resolves.toBe('ok');
+    expect(sendMessage).toHaveBeenCalledWith('g@g.us', { sticker: expect.any(Buffer) });
+  });
+
+  it('menolak media metadata >5 MB tanpa memanggil downloader', async () => {
+    const { sock } = fakeSock();
+    const download = vi.fn(async () => Buffer.alloc(1));
+    const big = {
+      message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 6 * 1024 * 1024 } }
+    } as never;
+    await expect(sendSticker(sock, 'g@g.us', big, download)).resolves.toBe('too_large');
+    expect(download).not.toHaveBeenCalled();
   });
 });
 

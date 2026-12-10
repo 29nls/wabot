@@ -1,4 +1,4 @@
-import makeWASocket, { DisconnectReason, type WAMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, normalizeMessageContent, type WAMessage } from '@whiskeysockets/baileys';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
@@ -17,7 +17,7 @@ import { startScheduler } from './scheduler';
 import { antiLinkDecision, kickSucceeded, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
-import { syncGroupsOnce } from './group-sync';
+import { syncGroupsOnce, debouncedSyncGroups } from './group-sync';
 import { renderTemplate } from './templates';
 import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded, type GroupMetadata } from './admin';
 import { handleParticipants as handleParticipantsEvent } from './participants';
@@ -58,8 +58,17 @@ interface BotConfig {
   groups: GroupConfig[];
 }
 
+function stickerSource(msg: WAMessage, jid: string): WAMessage | undefined {
+  // Perintah sebagai caption pada gambar/video itu sendiri adalah sumbernya;
+  // selain itu balasan ke pesan media. normalizeMessageContent membuka
+  // ephemeral/viewOnce supaya contextInfo di dalamnya tetap terbaca.
+  const normalized = normalizeMessageContent(msg.message);
+  if (normalized?.imageMessage || normalized?.videoMessage) return msg;
+  return quotedMessage(msg, jid);
+}
+
 function quotedMessage(msg: WAMessage, jid: string): WAMessage | undefined {
-  const context = msg.message?.extendedTextMessage?.contextInfo;
+  const context = normalizeMessageContent(msg.message)?.extendedTextMessage?.contextInfo;
   if (!context?.quotedMessage || !context.stanzaId) return undefined;
   return {
     key: { remoteJid: jid, id: context.stanzaId, fromMe: false },
@@ -196,6 +205,11 @@ async function main(): Promise<void> {
     }
   }
 
+  // Grup baru/berubah setelah sesi terbuka tidak terdeteksi syncGroups() saat
+  // open saja. groups.upsert/update menjadwalkan ulang sync (debounce 1 dtk):
+  // burst event tidak menumpuk panggilan groupFetchAllParticipating.
+  let debouncedGroupSync: ReturnType<typeof debouncedSyncGroups> | null = null;
+
   async function handleParticipants(
     sock: ReturnType<typeof makeWASocket>,
     event: { id: string; participants: Array<{ id: string }>; action: string }
@@ -228,8 +242,8 @@ async function main(): Promise<void> {
     }
 
     if (command.name === 'sticker') {
-      const quoted = quotedMessage(msg, jid);
-      const result = await sendSticker(sock, jid, quoted);
+      const source = stickerSource(msg, jid);
+      const result = await sendSticker(sock, jid, source);
       if (result !== 'ok') {
         await sock.sendMessage(jid, {
           text:
@@ -535,6 +549,8 @@ async function main(): Promise<void> {
       for (const msg of messages) void handleMessage(sock, msg);
     });
 
+    sock.ev.on('groups.upsert', () => debouncedGroupSync?.schedule());
+    sock.ev.on('groups.update', () => debouncedGroupSync?.schedule());
     sock.ev.on('group-participants.update', (event) => {
       void handleParticipants(sock, event).catch(() => log('handler peserta gagal'));
     });
@@ -587,6 +603,7 @@ async function main(): Promise<void> {
 
         // Sinkronkan daftar grup ke D1 sekali per sesi; tanpa ini grup baru
         // tidak pernah muncul di /api/bot/config dan semua fitur per-grup mati.
+        debouncedGroupSync = debouncedSyncGroups(() => void syncGroups(sock), 1_000);
         void syncGroups(sock);
 
         if (activePairRequestId && me) {
