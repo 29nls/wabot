@@ -4,6 +4,8 @@ import { parsePollArgs, sendPoll } from './poll';
 import { answerGame, getActiveWord, startGame } from './games';
 import { startScheduler } from './scheduler';
 import { sendSticker } from './sticker';
+import { antiLinkDecision } from './moderation';
+import { enforceAntiLink, type AntiLinkSock } from './moderation-action';
 
 function fakeSock(): { sock: WASocket; sendMessage: ReturnType<typeof vi.fn> } {
   const sendMessage = vi.fn(async () => undefined);
@@ -267,5 +269,110 @@ describe('sendSticker', () => {
         throw new Error('gagal');
       })
     ).resolves.toBe('error');
+  });
+});
+
+describe('enforceAntiLink privileged sender', () => {
+  const jid = 'g@g.us';
+  const msgKey = { remoteJid: jid, id: 'm1' };
+
+  function fakeModerationSock(metadata: unknown) {
+    const sendMessage = vi.fn(async () => undefined);
+    const groupParticipantsUpdate = vi.fn(async () => undefined);
+    const groupMetadata = vi.fn(async () => metadata);
+    const sock = {
+      sendMessage,
+      groupParticipantsUpdate,
+      groupMetadata
+    } as unknown as AntiLinkSock;
+    return { sock, sendMessage, groupParticipantsUpdate, groupMetadata };
+  }
+
+  it('admin dengan tautan terlarang mode kick tidak dihapus/dikeluarkan, audit skipped', async () => {
+    const decision = antiLinkDecision('kick', 'lihat https://judi.example/x', []);
+    expect(decision).toBe('kick');
+    const { sock, sendMessage, groupParticipantsUpdate } = fakeModerationSock({
+      participants: [
+        { id: 'admin@s.whatsapp.net', admin: 'admin' },
+        { id: 'm@s.whatsapp.net', admin: null }
+      ]
+    });
+    const sendAudit = vi.fn(async () => undefined);
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'admin@s.whatsapp.net',
+      decision: decision as 'kick',
+      sendAudit
+    });
+    expect(result).toBe('skipped_admin');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+    expect(sendAudit).toHaveBeenCalledWith([
+      expect.objectContaining({
+        action: 'antilink_skipped_admin',
+        target_jid: 'admin@s.whatsapp.net'
+      })
+    ]);
+  });
+
+  it('owner grup (tanpa flag admin) juga dilewati', async () => {
+    const { sock, sendMessage, groupParticipantsUpdate } = fakeModerationSock({
+      owner: 'owner@s.whatsapp.net',
+      participants: [{ id: 'owner@s.whatsapp.net', admin: null }]
+    });
+    const sendAudit = vi.fn(async () => undefined);
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'owner@s.whatsapp.net',
+      decision: 'kick',
+      sendAudit
+    });
+    expect(result).toBe('skipped_admin');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('anggota biasa mode kick tetap dihapus, dikeluarkan, dan diaudit antilink_kick', async () => {
+    const { sock, sendMessage, groupParticipantsUpdate } = fakeModerationSock({
+      participants: [{ id: 'm@s.whatsapp.net', admin: null }]
+    });
+    const sendAudit = vi.fn(async () => undefined);
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'm@s.whatsapp.net',
+      decision: 'kick',
+      sendAudit
+    });
+    expect(result).toBe('acted');
+    expect(sendMessage).toHaveBeenCalledWith(jid, { delete: msgKey });
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(jid, ['m@s.whatsapp.net'], 'remove');
+    expect(sendAudit).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'antilink_kick', target_jid: 'm@s.whatsapp.net' })
+    ]);
+  });
+
+  it('gagal fetch metadata berarti tidak privileged (moderasi lama tetap jalan)', async () => {
+    const { sock, groupParticipantsUpdate, groupMetadata } = fakeModerationSock(null);
+    groupMetadata.mockRejectedValue(new Error('gagal'));
+    const sendAudit = vi.fn(async () => undefined);
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'm@s.whatsapp.net',
+      decision: 'delete',
+      sendAudit
+    });
+    expect(result).toBe('acted');
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+    expect(sendAudit).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'antilink_delete' })
+    ]);
   });
 });

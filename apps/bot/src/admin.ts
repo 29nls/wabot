@@ -4,12 +4,20 @@ export interface GroupMetadataParticipant {
 }
 
 export interface GroupMetadata {
+  owner?: string | null;
   participants?: GroupMetadataParticipant[];
 }
 
 export function isParticipantAdmin(metadata: GroupMetadata, userJid: string): boolean {
   const participant = metadata.participants?.find((item) => item.id === userJid);
   return participant?.admin === 'admin' || participant?.admin === 'superadmin';
+}
+
+/** Admin/superadmin atau owner grup; privileged untuk aksi moderasi destruktif. */
+export function isPrivilegedParticipant(metadata: GroupMetadata, userJid: string): boolean {
+  if (!userJid) return false;
+  if (metadata.owner && metadata.owner === userJid) return true;
+  return isParticipantAdmin(metadata, userJid);
 }
 
 export function isBotAdmin(metadata: GroupMetadata, botJid: string): boolean {
