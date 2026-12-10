@@ -15,21 +15,16 @@ export function parseCommand(text: string, prefix: string): ParsedCommand | null
   return { name, args, rawArgs: withoutPrefix.slice(name.length).trim() };
 }
 
+// Hanya builtin yang benar-benar ditangani handleCommand di index.ts.
+// Nama tanpa handler tidak boleh masuk daftar ini: .menu mencetak daftar
+// ini apa adanya, dan nama tanpa cabang handler berakhir diam total.
 export const COMMAND_NAMES = [
   'menu',
   'ping',
   'id',
-  'welcome',
-  'setwelcome',
-  'goodbye',
-  'antilink',
-  'antispam',
   'kick',
   'level',
   'top',
-  'addcmd',
-  'delcmd',
-  'help',
   'poll',
   'sticker',
   'tebak',
