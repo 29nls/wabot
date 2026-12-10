@@ -3,7 +3,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
 import { createBotApiClient, BotApiError } from './api-client';
-import { backoffDelay, shouldExitForSocketSilence } from './backoff';
+import {
+  backoffDelay,
+  nextStaleCloseCount,
+  shouldExitForSocketSilence,
+  shouldResetStaleCreds
+} from './backoff';
 import { useAtomicAuthState } from './auth-state';
 import { acquireAuthLock } from './auth-lock';
 import { deleteAuthDir } from './atomic-file';
@@ -140,6 +145,7 @@ async function main(): Promise<void> {
   const localMutes = new Map<string, number>();
   let flushingXp = false;
   let reconnectAttempt = 0;
+  let staleCloseCount = 0;
   let stopped = false;
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
@@ -593,6 +599,7 @@ async function main(): Promise<void> {
 
       if (connection === 'open') {
         reconnectAttempt = 0;
+        staleCloseCount = 0;
         pairing.stop();
         const me = state.creds.me?.id;
         log('socket WhatsApp terhubung');
@@ -660,6 +667,21 @@ async function main(): Promise<void> {
         // memicu connection 'open' -> status dilaporkan 'connected' ke dashboard.
         pairing.stop();
         log('kode pairing dipakai; menunggu login selesai');
+      }
+
+      // Reset kredensial basi (r-104): N close 405/408 beruntun tanpa open
+      // pada creds tak-terdaftar berarti ephemeral key sudah tidak bisa
+      // dipakai requestPairingCode berikutnya. Hapus auth dir tepat satu
+      // kali (counter direset) agar reconnect memakai key bersih. Jalur
+      // restartRequired di atas tidak disentuh: ia memang menunggu login.
+      staleCloseCount = nextStaleCloseCount(staleCloseCount, {
+        statusCode,
+        registered: Boolean(state.creds.registered)
+      });
+      if (shouldResetStaleCreds(staleCloseCount)) {
+        staleCloseCount = 0;
+        void deleteAuthDir(env.authDir);
+        log('kredensial pairing basi direset setelah close beruntun; ephemeral key baru');
       }
 
       const delay = backoffDelay(reconnectAttempt);

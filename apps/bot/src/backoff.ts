@@ -14,6 +14,29 @@ export function backoffDelay(attempt: number, random: () => number = Math.random
 
 export const SOCKET_SILENCE_TIMEOUT_MS = 5 * 60_000;
 
+// Reset kredensial pairing basi (r-104): close 405/408 beruntun tanpa open
+// saat creds belum registered menandakan ephemeral key tak-terdaftar sudah
+// busuk untuk requestPairingCode berikutnya. Sesudah N kali, auth dir
+// dihapus agar sesi pairing berikutnya memakai key bersih. Creds terdaftar
+// tidak pernah direset lewat jalur ini.
+export const STALE_CLOSE_LIMIT = 5;
+export const STALE_DISCONNECT_CODES: ReadonlySet<number> = new Set([405, 408]);
+
+export function nextStaleCloseCount(
+  current: number,
+  args: { statusCode: number | undefined; registered: boolean }
+): number {
+  if (args.registered) return 0;
+  if (args.statusCode !== undefined && STALE_DISCONNECT_CODES.has(args.statusCode)) {
+    return current + 1;
+  }
+  return current;
+}
+
+export function shouldResetStaleCreds(count: number): boolean {
+  return count >= STALE_CLOSE_LIMIT;
+}
+
 /**
  * Watchdog senyap socket: proses keluar hanya bila socket yang sedang dibuat
  * belum pernah `open` dan tak ada `connection.update` selama timeout. Socket
