@@ -15,9 +15,11 @@
  * Semua perintah idempoten terhadap isi state.
  */
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -31,6 +33,7 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const STATE_FILE = path.join(STATE_DIR, 'grill-me-state.json');
+const BACKUP_FILE = path.join(STATE_DIR, 'grill-me-state.json.bak');
 const LOCK_FILE = path.join(STATE_DIR, '.grill-me.lock');
 const LOG_FILE = path.join(ROOT, 'logs', 'grill-me', 'cron.log');
 const DEADLINE_MS = 5 * 60 * 1000;
@@ -41,22 +44,48 @@ function log(line) {
   appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line}\n`);
 }
 
+function defaultState() {
+  return {
+    last_run_timestamp: null,
+    last_commit_sha: null,
+    last_significant_change: null,
+    prior_questions: [],
+    prior_recommendations: []
+  };
+}
+
 function readState() {
   if (!existsSync(STATE_FILE)) {
-    return {
-      last_run_timestamp: null,
-      last_commit_sha: null,
-      last_significant_change: null,
-      prior_questions: [],
-      prior_recommendations: []
-    };
+    return defaultState();
   }
-  return JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+  try {
+    return JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+  } catch {
+    // State korup (mis. tulis terabort): pulih dari backup terakhir yang valid.
+    try {
+      const recovered = JSON.parse(readFileSync(BACKUP_FILE, 'utf8'));
+      log('state korup; dipulihkan dari backup');
+      return recovered;
+    } catch {
+      return defaultState();
+    }
+  }
 }
 
 function writeState(state) {
   mkdirSync(STATE_DIR, { recursive: true });
-  writeFileSync(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`);
+  const tmpFile = path.join(STATE_DIR, `.grill-me-state.json.tmp-${process.pid}`);
+  writeFileSync(tmpFile, `${JSON.stringify(state, null, 2)}\n`);
+  // Simpan salinan state yang valid saat ini sebagai backup sebelum menimpa.
+  if (existsSync(STATE_FILE)) {
+    try {
+      JSON.parse(readFileSync(STATE_FILE, 'utf8'));
+      copyFileSync(STATE_FILE, BACKUP_FILE);
+    } catch {
+      /* state saat ini sudah korup; backup lama dipertahankan */
+    }
+  }
+  renameSync(tmpFile, STATE_FILE);
 }
 
 function acquireLock() {
