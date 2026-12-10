@@ -39,6 +39,10 @@ export interface SessionData {
     phone_masked: string | null;
   } | null;
   pair_request: PairRequestData | null;
+  /** false bila SELECT bots gagal dibaca (status tak diketahui, bukan belum terdaftar). */
+  bot_status_known: boolean;
+  /** false bila SELECT pair_requests gagal dibaca (status tak diketahui). */
+  pair_request_known: boolean;
 }
 
 export interface HealthData {

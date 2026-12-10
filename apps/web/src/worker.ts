@@ -677,6 +677,11 @@ app.get('/api/session', async (c) => {
   const id = botId(c.env);
   let bot: { status: string; online: boolean; last_seen_at: number | null; phone_masked: string | null } | null = null;
   let pairRequest: ReturnType<typeof pairPayload> | null = null;
+  // Kegagalan baca D1 (throw) harus dibedakan dari baris yang memang absen:
+  // keduanya menghasilkan null di bawah, tetapi hanya yang terakhir yang
+  // berarti "belum terdaftar". Flag *_known=false menandai status tak diketahui.
+  let botStatusKnown = true;
+  let pairRequestKnown = true;
 
   try {
     const row = await c.env.DB.prepare('SELECT status, last_seen_at, phone_jid FROM bots WHERE id = ?1')
@@ -694,6 +699,7 @@ app.get('/api/session', async (c) => {
     }
   } catch {
     bot = null;
+    botStatusKnown = false;
   }
 
   try {
@@ -710,15 +716,26 @@ app.get('/api/session', async (c) => {
     if (open) pairRequest = pairPayload(await expireStalePairRequest(c, open));
   } catch {
     pairRequest = null;
+    pairRequestKnown = false;
   }
 
-  return ok(c, {
-    authenticated: true,
-    csrf_token: session.csrf,
-    expires_at: session.exp,
-    bot,
-    pair_request: pairRequest
-  });
+  // 503 parsial: sesi tetap authenticated (csrf valid), tetapi status bot /
+  // pair_request tidak diketahui karena D1 gagal dibaca. Klien wajib
+  // menampilkan "tidak diketahui", bukan "belum terdaftar".
+  const statusKnown = botStatusKnown && pairRequestKnown;
+  return ok(
+    c,
+    {
+      authenticated: true,
+      csrf_token: session.csrf,
+      expires_at: session.exp,
+      bot,
+      pair_request: pairRequest,
+      bot_status_known: botStatusKnown,
+      pair_request_known: pairRequestKnown
+    },
+    statusKnown ? 200 : 503
+  );
 });
 
 app.post('/api/auth/logout', async (c) => {

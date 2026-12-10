@@ -90,18 +90,14 @@ function LoginPage({ onAuthenticated }: { onAuthenticated: (session: SessionData
 
       if (result.status === 200 && result.body?.ok) {
         const sessionResult = await getSession();
-        if (sessionResult.status === 200 && sessionResult.body?.ok) {
+        // 503 parsial dari /api/session tetap membawa data sesi nyata
+        // (status bot tak diketahui); jangan buat sesi sintetis bot=null.
+        if ((sessionResult.status === 200 || sessionResult.status === 503) && sessionResult.body?.ok) {
           onAuthenticated(sessionResult.body.data);
           return;
         }
 
-        onAuthenticated({
-          authenticated: true,
-          csrf_token: result.body.data.csrf_token,
-          expires_at: result.body.data.expires_at,
-          bot: null,
-          pair_request: null
-        });
+        setError('Login berhasil, tetapi status bot tidak diketahui. Muat ulang halaman untuk mencoba lagi.');
         return;
       }
 
@@ -309,7 +305,12 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
     }
   }
 
-  const botLabel = session.bot ? botLabels[session.bot.status] : 'Belum terdaftar';
+  const botLabel =
+    session.bot_status_known === false
+      ? 'Status bot tidak diketahui'
+      : session.bot
+        ? botLabels[session.bot.status]
+        : 'Belum terdaftar';
   const botOnline = session.bot ? session.bot.online : false;
   const heartbeat =
     session.bot?.last_seen_at != null
@@ -455,7 +456,7 @@ export function App() {
     setView({ kind: 'loading' });
     try {
       const result = await getSession();
-      if (result.status === 200 && result.body?.ok) {
+      if ((result.status === 200 || result.status === 503) && result.body?.ok) {
         setView({ kind: 'authenticated', session: result.body.data });
       } else if (result.status === 401) {
         setView({ kind: 'anonymous' });
@@ -511,7 +512,7 @@ export function App() {
   const refreshSession = useCallback(async () => {
     try {
       const result = await getSession();
-      if (result.status === 200 && result.body?.ok) {
+      if ((result.status === 200 || result.status === 503) && result.body?.ok) {
         setView({ kind: 'authenticated', session: result.body.data });
       } else if (result.status === 401) {
         setView({ kind: 'anonymous' });

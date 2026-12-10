@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
+import { signSession } from './auth';
 import { app, type Env } from './worker';
 
 function fakeDb(result: unknown = { ok: 1 }, throws = false): D1Database {
@@ -97,6 +98,96 @@ describe('worker routes', () => {
     const response = await app.request('/api/session', {}, makeEnv());
 
     expect(response.status).toBe(401);
+  });
+
+  // Mode kegagalan per-SELECT untuk /api/session: throw pada SELECT bots /
+  // pair_requests harus menjadi 503 parsial ber-flag, BUKAN 200 bot=null
+  // yang sama dengan baris absen.
+  function sessionDb(mode: 'throw-bot' | 'throw-pair' | 'absent' | 'present'): D1Database {
+    return {
+      prepare: (sql: string) => {
+        const stmt = {
+          bind: () => stmt,
+          first: async () => {
+            if (sql.includes('SELECT session_version FROM bots')) return { session_version: 0 };
+            if (sql.includes('SELECT status, last_seen_at, phone_jid FROM bots')) {
+              if (mode === 'throw-bot') throw new Error('database down');
+              if (mode === 'absent') return null;
+              return { status: 'connected', last_seen_at: Date.now(), phone_jid: null };
+            }
+            if (sql.includes('FROM pair_requests')) {
+              if (mode === 'throw-pair') throw new Error('database down');
+              return null;
+            }
+            return null;
+          }
+        };
+        return stmt;
+      }
+    } as unknown as D1Database;
+  }
+
+  async function sessionCookie(): Promise<string> {
+    const now = Date.now();
+    const token = await signSession(
+      { sub: 'owner', iat: now, exp: now + 60_000, csrf: 'csrf-uji', session_version: 0 },
+      'secret-yang-cukup-panjang'
+    );
+    return `wabot_session=${token}`;
+  }
+
+  it('returns 503 partial with known flags when the bots SELECT throws', async () => {
+    const response = await app.request(
+      '/api/session',
+      { headers: { Cookie: await sessionCookie() } },
+      makeEnv({ DB: sessionDb('throw-bot') })
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      data: { authenticated: boolean; bot: unknown; bot_status_known: boolean; pair_request_known: boolean };
+    };
+
+    expect(response.status).toBe(503);
+    expect(body.ok).toBe(true);
+    expect(body.data.authenticated).toBe(true);
+    expect(body.data.bot).toBeNull();
+    expect(body.data.bot_status_known).toBe(false);
+    expect(body.data.pair_request_known).toBe(true);
+  });
+
+  it('returns 503 partial with known flags when the pair_requests SELECT throws', async () => {
+    const response = await app.request(
+      '/api/session',
+      { headers: { Cookie: await sessionCookie() } },
+      makeEnv({ DB: sessionDb('throw-pair') })
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      data: { bot: { status: string } | null; pair_request: unknown; bot_status_known: boolean; pair_request_known: boolean };
+    };
+
+    expect(response.status).toBe(503);
+    expect(body.data.bot?.status).toBe('connected');
+    expect(body.data.pair_request).toBeNull();
+    expect(body.data.bot_status_known).toBe(true);
+    expect(body.data.pair_request_known).toBe(false);
+  });
+
+  it('returns 200 with known flags when the bot row is absent (not a DB failure)', async () => {
+    const response = await app.request(
+      '/api/session',
+      { headers: { Cookie: await sessionCookie() } },
+      makeEnv({ DB: sessionDb('absent') })
+    );
+    const body = (await response.json()) as {
+      ok: boolean;
+      data: { bot: unknown; bot_status_known: boolean; pair_request_known: boolean };
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.data.bot).toBeNull();
+    expect(body.data.bot_status_known).toBe(true);
+    expect(body.data.pair_request_known).toBe(true);
   });
 
   it('reports pending schema without failing health', async () => {
