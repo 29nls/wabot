@@ -1,0 +1,16 @@
+[Unit]
+Description=Wabot WhatsApp daemon (Baileys)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/wabot/apps/bot
+ExecStart=%h/wabot/apps/bot/start.sh
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
