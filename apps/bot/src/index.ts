@@ -26,6 +26,7 @@ import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './modera
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
 import { MessageDedup, messageDedupKey } from './message-dedup';
+import { formatLevelText, formatTopText, kickCommand, resolveKickTarget, type LevelMember } from './level-top-kick';
 
 interface GroupSettings {
   prefix: string;
@@ -327,16 +328,8 @@ async function main(): Promise<void> {
       const userJid = msg.key.participant;
       if (!userJid) return;
       try {
-        const data = (await api.getMemberLevel(jid, userJid)) as {
-          member: { xp: number; level: number; message_count: number } | null;
-        };
-        if (!data.member) {
-          await sock.sendMessage(jid, { text: 'Belum ada data level.' }).catch(() => log('sendMessage gagal'));
-          return;
-        }
-        await sock.sendMessage(jid, {
-          text: `Level ${data.member.level} • XP ${data.member.xp} • ${data.member.message_count} pesan`
-        }).catch(() => log('sendMessage gagal'));
+        const data = (await api.getMemberLevel(jid, userJid)) as { member: LevelMember | null };
+        await sock.sendMessage(jid, { text: formatLevelText(data.member) }).catch(() => log('sendMessage gagal'));
       } catch {
         await sock.sendMessage(jid, { text: 'Gagal mengambil level.' }).catch(() => log('sendMessage gagal'));
       }
@@ -348,14 +341,7 @@ async function main(): Promise<void> {
         const data = (await api.getTopMembers(jid, 5)) as {
           members: Array<{ push_name: string | null; user_jid: string; xp: number; level: number }>;
         };
-        if (!data.members.length) {
-          await sock.sendMessage(jid, { text: 'Belum ada data.' }).catch(() => log('sendMessage gagal'));
-          return;
-        }
-        const lines = data.members.map(
-          (m, i) => `${i + 1}. ${m.push_name ?? m.user_jid.split('@')[0]} — Lv${m.level} (${m.xp} XP)`
-        );
-        await sock.sendMessage(jid, { text: `Top 5:\n${lines.join('\n')}` }).catch(() => log('sendMessage gagal'));
+        await sock.sendMessage(jid, { text: formatTopText(data.members) }).catch(() => log('sendMessage gagal'));
       } catch {
         await sock.sendMessage(jid, { text: 'Gagal mengambil leaderboard.' }).catch(() => log('sendMessage gagal'));
       }
@@ -363,54 +349,18 @@ async function main(): Promise<void> {
     }
 
     if (command.name === 'kick') {
-      let target: string | null = null;
-      const ctx = msg.message?.extendedTextMessage?.contextInfo;
-      if (ctx?.participant) target = ctx.participant;
-      if (!target) {
-        const token = command.args.find((a) => /^@?\d{5,}$/.test(a) || a.includes('@'));
-        if (token) {
-          const digits = token.replace(/^@/, '').split('@')[0];
-          if (/^\d{5,}$/.test(digits)) target = `${digits}@s.whatsapp.net`;
-        }
-      }
+      const target = resolveKickTarget(command.args, msg.message?.extendedTextMessage?.contextInfo?.participant);
       if (!target) {
         await sock.sendMessage(jid, { text: 'Balas pesan target atau sebut @nomor.' }).catch(() => log('sendMessage gagal'));
         return;
       }
-      let metadata: { participants?: Array<{ id: string; admin?: 'admin' | 'superadmin' | null }> } | null = null;
-      try {
-        metadata = (await sock.groupMetadata(jid)) as unknown as typeof metadata;
-      } catch {
-        metadata = null;
-      }
-      const sender = msg.key.participant ?? '';
-      if (!sender || !metadata || !isParticipantAdmin(metadata as never, sender)) {
-        await sock.sendMessage(jid, { text: 'Hanya admin yang bisa kick.' }).catch(() => log('sendMessage gagal'));
-        return;
-      }
-      const botJid = sock.user?.id ?? '';
-      if (!botJid || !isBotAdmin(metadata as never, botJid)) {
-        await sock.sendMessage(jid, { text: 'Bot harus jadi admin untuk kick.' }).catch(() => log('sendMessage gagal'));
-        return;
-      }
-      try {
-        const result = await sock.groupParticipantsUpdate(jid, [target], 'remove');
-        if (!participantUpdateSucceeded(result, target)) {
-          await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' }).catch(() => log('sendMessage gagal'));
-          void api
-            .sendAudit([
-              { group_jid: jid, actor_jid: sender, action: 'kick_failed', target_jid: target, detail: null }
-            ])
-            .catch(() => undefined);
-          return;
-        }
-        await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` }).catch(() => log('sendMessage gagal'));
-        void api
-          .sendAudit([{ group_jid: jid, actor_jid: sender, action: 'kick', target_jid: target, detail: null }])
-          .catch(() => undefined);
-      } catch {
-        await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' }).catch(() => log('sendMessage gagal'));
-      }
+      await kickCommand({
+        sock: sock as never,
+        jid,
+        sender: msg.key.participant ?? '',
+        target,
+        sendAudit: (entries) => api.sendAudit(entries as never)
+      });
       return;
     }
   }
