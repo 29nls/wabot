@@ -14,6 +14,7 @@
     "typecheck": "npm run typecheck -w @wabot/web && npm run typecheck -w @wabot/bot",
     "test": "npm run test -w @wabot/web && npm run test -w @wabot/bot",
     "db:migrate:local": "wrangler d1 execute wabot-control-plane --local --file=migrations/0001_init.sql && wrangler d1 execute wabot-control-plane --local --file=migrations/0002_auth_rate_limits.sql",
+    "deploy:worker": "node scripts/deploy-worker.mjs",
     "hash-password": "node scripts/hash-password.mjs"
   },
   "devDependencies": {

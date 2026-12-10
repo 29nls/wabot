@@ -157,6 +157,7 @@ async function main(): Promise<void> {
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   let stopScheduler: (() => void) | null = null;
+  let stopPairingLoop: (() => void) | null = null;
   let activeHeartbeat: ReturnType<typeof setInterval> | null = null;
   let lastSocketUpdateAt = Date.now();
   let socketOpened = false;
@@ -603,9 +604,13 @@ async function main(): Promise<void> {
         log('pairing dibatalkan; menutup socket');
         sock.end(undefined);
       },
+      onStop: () => {
+        if (stopPairingLoop === pairing.stop) stopPairingLoop = null;
+      },
       isRegistered: () => Boolean(state.creds.registered),
       log
     });
+    stopPairingLoop = pairing.stop;
 
     const heartbeat = setInterval(() => {
       // Heartbeat sesi hanya menjaga last_seen_at. Status dikirim lewat jalur
@@ -623,7 +628,7 @@ async function main(): Promise<void> {
       if (connection === 'open') {
         reconnectAttempt = 0;
         staleCloseCount = 0;
-        pairing.stop();
+        stopPairingLoop?.();
         const me = state.creds.me?.id;
         log('socket WhatsApp terhubung');
 
@@ -653,7 +658,7 @@ async function main(): Promise<void> {
 
       clearInterval(heartbeat);
       activeHeartbeat = null;
-      pairing.stop();
+      stopPairingLoop?.();
       stopScheduler?.();
       stopScheduler = null;
       // Ronde game terikat socket aktif: batalkan timer + sesi agar tidak
@@ -688,18 +693,22 @@ async function main(): Promise<void> {
       if (statusCode === DisconnectReason.restartRequired && !state.creds.registered) {
         // Jangan hapus creds di sini: reconnect berikutnya yang membawa creds valid
         // memicu connection 'open' -> status dilaporkan 'connected' ke dashboard.
-        pairing.stop();
+        // Loop pairing tidak dihentikan di sini; socket berikutnya akan membuatnya
+        // kembali dan pollOnce melewati klaim saat creds sudah terdaftar.
         log('kode pairing dipakai; menunggu login selesai');
       }
 
       // Reset kredensial basi (r-104): N close 405/408 beruntun tanpa open
       // pada creds tak-terdaftar berarti ephemeral key sudah tidak bisa
       // dipakai requestPairingCode berikutnya. Hapus auth dir tepat satu
-      // kali (counter direset) agar reconnect memakai key bersih. Jalur
-      // restartRequired di atas tidak disentuh: ia memang menunggu login.
+      // kali (counter direset) agar reconnect memakai key bersih. Saat kode
+      // pairing sudah dibagikan (activePairRequestId), jangan reset: kredensial
+      // itu sedang menunggu login dan menghapusnya membatalkan pairing yang
+      // sedang berjalan. Jalur restartRequired di atas tidak disentuh.
       staleCloseCount = nextStaleCloseCount(staleCloseCount, {
         statusCode,
-        registered: Boolean(state.creds.registered)
+        registered: Boolean(state.creds.registered),
+        pairingActive: activePairRequestId !== null
       });
       if (shouldResetStaleCreds(staleCloseCount)) {
         staleCloseCount = 0;

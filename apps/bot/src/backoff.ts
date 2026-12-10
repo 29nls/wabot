@@ -24,9 +24,9 @@ export const STALE_DISCONNECT_CODES: ReadonlySet<number> = new Set([405, 408]);
 
 export function nextStaleCloseCount(
   current: number,
-  args: { statusCode: number | undefined; registered: boolean }
+  args: { statusCode: number | undefined; registered: boolean; pairingActive?: boolean }
 ): number {
-  if (args.registered) return 0;
+  if (args.registered || args.pairingActive) return 0;
   if (args.statusCode !== undefined && STALE_DISCONNECT_CODES.has(args.statusCode)) {
     return current + 1;
   }

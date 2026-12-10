@@ -50,4 +50,17 @@ describe('reset kredensial pairing basi (r-104)', () => {
     expect(nextStaleCloseCount(3, { statusCode: 500, registered: false })).toBe(3);
     expect(nextStaleCloseCount(3, { statusCode: undefined, registered: false })).toBe(3);
   });
+
+  it('pairing aktif tidak pernah menaikkan counter atau memicu reset auth', () => {
+    let count = 0;
+    for (let i = 0; i < STALE_CLOSE_LIMIT + 2; i += 1) {
+      count = nextStaleCloseCount(count, {
+        statusCode: 405,
+        registered: false,
+        pairingActive: true
+      });
+    }
+    expect(count).toBe(0);
+    expect(shouldResetStaleCreds(count)).toBe(false);
+  });
 });

@@ -10,6 +10,8 @@ export interface PairingDeps {
   ) => Promise<{ request: { id: string; status: string } | null }>;
   /** Dipanggil saat permintaan dibatalkan/kedaluwarsa: tutup socket pairing. */
   cancel?: () => void;
+  /** Dipanggil saat loop berakhir karena stop(); dipakai wiring socket agar loop baru bisa dibuat. */
+  onStop?: () => void;
   isRegistered: () => boolean;
   log: (message: string) => void;
 }
@@ -142,8 +144,10 @@ export function startPairingLoop(deps: PairingDeps, intervalMs = 3_000): { stop:
 
   return {
     stop() {
+      if (stopped) return;
       stopped = true;
       if (timer) clearTimeout(timer);
+      deps.onStop?.();
     }
   };
 }
