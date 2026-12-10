@@ -12,9 +12,19 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   const intervalMs = deps.intervalMs ?? 60_000;
   let lastMaintenance = 0;
   let stopped = false;
+  let running = false;
 
   async function tick(): Promise<void> {
-    if (stopped) return;
+    if (stopped || running) return;
+    running = true;
+    try {
+      await runTick();
+    } finally {
+      running = false;
+    }
+  }
+
+  async function runTick(): Promise<void> {
     try {
       const data = await api.getSchedules();
       const schedules = data.schedules ?? [];
