@@ -45,13 +45,14 @@ function fakeDb(options: { member?: typeof MEMBER | null; top?: typeof TOP } = {
   return { db, calls };
 }
 
-function makeEnv(db: D1Database): Env {
+function makeEnv(db: D1Database, extra: Partial<Env> = {}): Env {
   return {
     DB: db,
     ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
     DASHBOARD_PASSWORD_HASH: 'pbkdf2$100000$c2FsdA$aGFzaA',
     SESSION_SECRET: 'secret-yang-cukup-panjang',
-    BOT_API_KEY: 'bot-key-uji-yang-panjang'
+    BOT_API_KEY: 'bot-key-uji-yang-panjang',
+    ...extra
   };
 }
 
@@ -145,4 +146,93 @@ describe('GET /api/bot/members/top', () => {
     );
     expect(response.status).toBe(400);
   });
+});
+
+// r-58: expiry kunci previous + audit terpisah + log tanpa prefix kunci.
+describe('bot key previous expiry (r-58)', () => {
+  const PREVIOUS = 'bot-key-sebelumnya';
+  const PATH = `/api/bot/members/top?group_jid=${GROUP}`;
+
+  function envWithPrevious(until?: string): Env {
+    return makeEnv(fakeDb({ top: TOP }).db, {
+      BOT_API_KEY_PREVIOUS: PREVIOUS,
+      ...(until ? { BOT_API_KEY_PREVIOUS_UNTIL: until } : {})
+    });
+  }
+
+  it('previous sebelum tenggat diterima', async () => {
+    const fake = fakeDb({ top: TOP });
+    const env = makeEnv(fake.db, {
+      BOT_API_KEY_PREVIOUS: PREVIOUS,
+      BOT_API_KEY_PREVIOUS_UNTIL: String(Date.now() + 60_000)
+    });
+    const response = await app.request(
+      PATH,
+      { headers: { Authorization: `Bearer ${PREVIOUS}` } },
+      env
+    );
+    expect(response.status).toBe(200);
+  });
+
+  it('previous kedaluwarsa ditolak 401', async () => {
+    const fake = fakeDb({ top: TOP });
+    const env = makeEnv(fake.db, {
+      BOT_API_KEY_PREVIOUS: PREVIOUS,
+      BOT_API_KEY_PREVIOUS_UNTIL: String(Date.now() - 1_000)
+    });
+    const response = await app.request(
+      PATH,
+      { headers: { Authorization: `Bearer ${PREVIOUS}` } },
+      env
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('previous tanpa tenggat ditolak 401 (fail-closed)', async () => {
+    const fake = fakeDb({ top: TOP });
+    const env = makeEnv(fake.db, { BOT_API_KEY_PREVIOUS: PREVIOUS });
+    const response = await app.request(
+      PATH,
+      { headers: { Authorization: `Bearer ${PREVIOUS}` } },
+      env
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('log penolakan tidak memuat prefix kunci', async () => {
+    const fake = fakeDb({ top: TOP });
+    const response = await app.request(
+      PATH,
+      { headers: { Authorization: 'Bearer kunci-upaya-penyerang-1234' } },
+      makeEnv(fake.db)
+    );
+    expect(response.status).toBe(401);
+    const logCall = fake.calls.find((call) => call.sql.includes('INSERT INTO events'));
+    expect(logCall).toBeDefined();
+    const meta = String(logCall?.params[3] ?? '');
+    expect(meta).not.toContain('kunci');
+    expect(meta).not.toContain('upaya');
+    expect(meta).not.toContain('peny');
+    expect(meta).toContain('present');
+  });
+
+  it('penggunaan previous yang diterima menulis audit key_class previous', async () => {
+    const fake = fakeDb({ top: TOP });
+    const env = makeEnv(fake.db, {
+      BOT_API_KEY_PREVIOUS: PREVIOUS,
+      BOT_API_KEY_PREVIOUS_UNTIL: String(Date.now() + 60_000)
+    });
+    const response = await app.request(
+      PATH,
+      { headers: { Authorization: `Bearer ${PREVIOUS}` } },
+      env
+    );
+    expect(response.status).toBe(200);
+    const auditCall = fake.calls.find((call) =>
+      call.sql.includes('INSERT INTO events') && String(call.params[3] ?? '').includes('previous')
+    );
+    expect(auditCall).toBeDefined();
+  });
+
+  void envWithPrevious;
 });

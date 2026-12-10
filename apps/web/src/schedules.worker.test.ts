@@ -533,7 +533,7 @@ describe('hardening', () => {
     expect(response.status).toBe(401);
     const log = fake.calls.find((call) => call.sql.includes('INSERT INTO events'));
     expect(log?.params[3]).not.toContain('rahasia-panjang-sekali');
-    expect(String(log?.params[3])).toContain('raha***');
+    expect(String(log?.params[3])).toContain('present');
   });
 
   it('menolak mutasi dashboard tanpa CSRF', async () => {

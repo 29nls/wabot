@@ -375,7 +375,7 @@ describe('pairing bot authorization', () => {
       const response = await app.request(
         '/api/bot/pair-requests/claim',
         { method: 'POST', headers: { Authorization: `Bearer ${key}` } },
-        makeEnv(rateLimitDb().db, { BOT_API_KEY: 'kunci-baru', BOT_API_KEY_PREVIOUS: 'kunci-lama' })
+        makeEnv(rateLimitDb().db, { BOT_API_KEY: 'kunci-baru', BOT_API_KEY_PREVIOUS: 'kunci-lama', BOT_API_KEY_PREVIOUS_UNTIL: String(Date.now() + 60_000) })
       );
 
       expect(response.status).toBe(200);

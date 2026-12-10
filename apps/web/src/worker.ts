@@ -38,6 +38,8 @@ export interface Env {
   SCHEMA_BOOTSTRAP?: string;
   BOT_API_KEY?: string;
   BOT_API_KEY_PREVIOUS?: string;
+  /** Epoch ms; kunci previous hanya diterima sebelum tenggat ini. */
+  BOT_API_KEY_PREVIOUS_UNTIL?: string;
   BOT_ID?: string;
   FILES?: R2Bucket;
 }
@@ -229,15 +231,27 @@ function bearerKey(c: AppContext): string | null {
   return match ? match[1].trim() : null;
 }
 
-function isBotAuthorized(c: AppContext): boolean {
+function previousKeyAccepted(c: AppContext): boolean {
+  const until = c.env.BOT_API_KEY_PREVIOUS_UNTIL;
+  if (!until) return false;
+  const untilMs = Number(until);
+  return Number.isFinite(untilMs) && Date.now() < untilMs;
+}
+
+function botKeyClass(c: AppContext): 'active' | 'previous' | null {
   const key = bearerKey(c);
-  if (!key) return false;
+  if (!key) return null;
   const active = c.env.BOT_API_KEY;
+  if (active && constantTimeEqualText(key, active)) return 'active';
   const previous = c.env.BOT_API_KEY_PREVIOUS;
-  return Boolean(
-    (active && constantTimeEqualText(key, active)) ||
-      (previous && constantTimeEqualText(key, previous))
-  );
+  if (previous && constantTimeEqualText(key, previous)) {
+    return previousKeyAccepted(c) ? 'previous' : null;
+  }
+  return null;
+}
+
+function isBotAuthorized(c: AppContext): boolean {
+  return botKeyClass(c) !== null;
 }
 
 /**
@@ -1817,9 +1831,11 @@ app.get('/api/media/:id/content', async (c) => {
 /* -------------------------------- pairing: bot -------------------------------- */
 
 function maskKey(c: AppContext): string {
+  // Jangan simpan prefix kunci apa pun di events.meta: 4 karakter pertama
+  // cukup untuk membantu serangan kamus offline terhadap bearer pendek.
   const key = bearerKey(c);
   if (!key) return 'none';
-  return `${key.slice(0, 4)}***`;
+  return 'present';
 }
 
 async function logBotRejection(c: AppContext, reason: string): Promise<void> {
@@ -1841,10 +1857,33 @@ async function logBotRejection(c: AppContext, reason: string): Promise<void> {
   }
 }
 
+/** Audit penggunaan kunci previous yang masih diterima, terpisah dari active. */
+async function logBotPreviousKeyUse(c: AppContext): Promise<void> {
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO events (id, bot_id, level, scope, message, meta, created_at)
+       VALUES (?1, ?2, 'info', 'bot_auth', ?3, ?4, ?5)`
+    )
+      .bind(
+        `ev_${randomToken(12)}`,
+        botId(c.env),
+        'Bot memakai kunci previous',
+        JSON.stringify({ key_class: 'previous', path: new URL(c.req.url).pathname }),
+        Date.now()
+      )
+      .run();
+  } catch {
+    // Audit tidak boleh menggagalkan respons.
+  }
+}
+
 app.use('/api/bot/*', async (c, next) => {
   if (!isBotAuthorized(c)) {
     await logBotRejection(c, 'bearer_invalid');
     return fail(c, 401, 'unauthorized', 'Bearer key tidak valid.');
+  }
+  if (botKeyClass(c) === 'previous') {
+    await logBotPreviousKeyUse(c);
   }
 
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
