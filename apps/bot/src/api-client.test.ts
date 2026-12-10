@@ -84,4 +84,47 @@ describe('createBotApiClient', () => {
     expect(url).toBe('https://wabot.example.com/api/bot/pair-requests/pr_1/code');
     expect(body).toEqual({ code: 'ABCDEFGH' });
   });
+
+  it('fetch yang tidak pernah settle ditolak lewat timeout lalu di-retry', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const sleeps: number[] = [];
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'kunci-uji-yang-cukup-panjang',
+      timeoutMs: 20,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        signals.push(init?.signal ?? undefined);
+        // Tiru fetch asli: gantung sampai signal abort, lalu tolak.
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' }));
+          });
+        });
+      }) as typeof fetch
+    });
+
+    await expect(client.request('/api/bot/heartbeat', {})).rejects.toThrow('timed out');
+    // 1 attempt awal + RETRY_DELAYS_MS retry, semuanya lewat jalur retry yang ada.
+    expect(signals).toHaveLength(RETRY_DELAYS_MS.length + 1);
+    expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+    expect(sleeps).toEqual([...RETRY_DELAYS_MS]);
+  });
+
+  it('get() juga mengirim AbortSignal timeout', async () => {
+    let seenSignal: AbortSignal | null | undefined = null;
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'kunci-uji-yang-cukup-panjang',
+      fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        seenSignal = init?.signal;
+        return jsonResponse(200, { ok: true, data: { request: null } });
+      }) as typeof fetch
+    });
+
+    await client.getPairRequest('pr_1');
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
+  });
 });

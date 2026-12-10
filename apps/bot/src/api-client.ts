@@ -1,4 +1,5 @@
 export const RETRY_DELAYS_MS = [1_000, 4_000, 9_000] as const;
+export const FETCH_TIMEOUT_MS = 10_000;
 
 export class BotApiError extends Error {
   constructor(
@@ -15,6 +16,7 @@ export interface BotApiClientOptions {
   apiKey: string;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
 }
 
 interface ApiEnvelope {
@@ -33,7 +35,13 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 export function createBotApiClient(options: BotApiClientOptions) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? defaultSleep;
+  const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
+
+  // Tanpa batas ini satu fetch yang menggantung tidak pernah settle: retry
+  // tidak jalan dan pemanggil berbasis interval (pairing, heartbeat)
+  // menumpuk panggilan berikutnya di belakang attempt yang tak selesai.
+  const attemptSignal = (): AbortSignal => AbortSignal.timeout(timeoutMs);
 
   async function request(
     path: string,
@@ -51,7 +59,8 @@ export function createBotApiClient(options: BotApiClientOptions) {
             'Content-Type': 'application/json',
             ...extraHeaders
           },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: attemptSignal()
         });
 
         if (response.status === 429 || response.status >= 500) {
@@ -86,7 +95,8 @@ export function createBotApiClient(options: BotApiClientOptions) {
           method: 'GET',
           headers: {
             Authorization: `Bearer ${options.apiKey}`
-          }
+          },
+          signal: attemptSignal()
         });
 
         if (response.status === 429 || response.status >= 500) {
