@@ -207,6 +207,14 @@ export function createBotApiClient(options: BotApiClientOptions) {
       return request('/api/bot/members/xp', { updates }, { 'Idempotency-Key': idempotencyKey });
     },
 
+    async createMute(groupJid: string, userJid: string, untilAt: number): Promise<unknown> {
+      return request('/api/bot/mutes', {
+        group_jid: groupJid,
+        user_jid: userJid,
+        until_at: untilAt
+      });
+    },
+
     async sendAudit(
       entries: Array<{
         group_jid: string;

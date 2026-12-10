@@ -2223,6 +2223,23 @@ app.get('/api/bot/config', async (c) => {
     commandsByGroup.set(row.group_jid, list);
   }
 
+  const mutesRows =
+    groupJids.length === 0
+      ? { results: [] as Array<{ group_jid: string; user_jid: string; until_at: number }> }
+      : await c.env.DB.prepare(
+          `SELECT group_jid, user_jid, until_at FROM mutes WHERE until_at > ?1 AND group_jid IN (${groupJids
+            .map((_, i) => `?${i + 2}`)
+            .join(', ')})`
+        )
+          .bind(Date.now(), ...groupJids)
+          .all<{ group_jid: string; user_jid: string; until_at: number }>();
+  const mutesByGroup = new Map<string, Array<{ user_jid: string; until_at: number }>>();
+  for (const row of mutesRows.results ?? []) {
+    const list = mutesByGroup.get(row.group_jid) ?? [];
+    list.push({ user_jid: row.user_jid, until_at: row.until_at });
+    mutesByGroup.set(row.group_jid, list);
+  }
+
   const resultGroups: unknown[] = [];
   for (const group of groups.results ?? []) {
     const settingsRow = settingsByGroup.get(group.jid);
@@ -2237,7 +2254,8 @@ app.get('/api/bot/config', async (c) => {
       member_count: group.member_count,
       is_active: group.is_active,
       settings,
-      commands: commandsByGroup.get(group.jid) ?? []
+      commands: commandsByGroup.get(group.jid) ?? [],
+      mutes: mutesByGroup.get(group.jid) ?? []
     });
   }
 
@@ -2485,6 +2503,50 @@ app.get('/api/bot/members/top', async (c) => {
     .bind(groupJid, limit)
     .all<{ user_jid: string; push_name: string | null; xp: number; level: number; message_count: number }>();
   return ok(c, { members: rows.results ?? [] });
+});
+
+/* -------------------------------- bot: mutes -------------------------------- */
+
+app.post('/api/bot/mutes', async (c) => {
+  const parsed = await readJsonBody(c);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.body;
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return fail(c, 400, 'invalid_request', 'Body harus berupa objek.');
+  }
+  const groupJid = readField(body, 'group_jid');
+  const userJid = readField(body, 'user_jid');
+  const untilAt = readField(body, 'until_at');
+  if (typeof groupJid !== 'string' || !groupJid.endsWith('@g.us')) {
+    return fail(c, 400, 'invalid_request', 'group_jid tidak valid.');
+  }
+  if (typeof userJid !== 'string' || !userJid.includes('@')) {
+    return fail(c, 400, 'invalid_request', 'user_jid tidak valid.');
+  }
+  const now = Date.now();
+  if (
+    typeof untilAt !== 'number' ||
+    !Number.isInteger(untilAt) ||
+    untilAt <= now ||
+    untilAt > now + 86_400_000
+  ) {
+    return fail(c, 400, 'invalid_request', 'until_at harus dalam 24 jam ke depan.');
+  }
+  const group = await c.env.DB.prepare(
+    `SELECT jid FROM groups WHERE jid = ?1 AND bot_id = ?2`
+  )
+    .bind(groupJid, botId(c.env))
+    .first<{ jid: string }>();
+  if (!group) {
+    return fail(c, 404, 'not_found', 'Grup tidak ditemukan untuk bot ini.');
+  }
+  await c.env.DB.prepare(
+    `INSERT INTO mutes (group_jid, user_jid, until_at, created_at) VALUES (?1, ?2, ?3, ?4)
+     ON CONFLICT(group_jid, user_jid) DO UPDATE SET until_at = excluded.until_at, created_at = excluded.created_at`
+  )
+    .bind(groupJid, userJid, untilAt, now)
+    .run();
+  return ok(c, { muted: true, until_at: untilAt });
 });
 
 /* -------------------------------- bot: audit -------------------------------- */
