@@ -269,6 +269,50 @@ describe('pairing dashboard routes', () => {
     expect(body.data.phone_masked).toBe('62812••••789');
     expect(body.data.code).toBeNull();
   });
+
+  it('cancel mengembalikan 409 dan tidak mengubah bots bila status berubah di antara SELECT dan UPDATE', async () => {
+    const row = {
+      id: 'pr_1', bot_id: 'bot_1', phone_number: '628123456789', code: 'ABCDEFGH',
+      status: 'code_ready', attempts: 1, error_code: null, created_at: Date.now(),
+      code_ready_at: Date.now(), expires_at: Date.now() + 60_000, completed_at: null
+    };
+    const fake = fakeDb((sql) => {
+      if (sql.includes('FROM pair_requests WHERE id')) return row;
+      if (sql.includes("SET status = 'cancelled'")) return null;
+      return null;
+    });
+
+    const response = await app.request('/api/pair-requests/pr_1/cancel', {
+      method: 'POST',
+      headers: { ...ORIGIN, 'Content-Type': 'application/json', Cookie: await sessionCookie(), 'X-CSRF-Token': CSRF }
+    }, makeEnv(fake.db));
+
+    expect(response.status).toBe(409);
+    expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = 'unpaired'"))).toBe(false);
+  });
+
+  it('cancel tetap 200 dan mengubah bots bila UPDATE kondisional menang', async () => {
+    const row = {
+      id: 'pr_1', bot_id: 'bot_1', phone_number: '628123456789', code: 'ABCDEFGH',
+      status: 'code_ready', attempts: 1, error_code: null, created_at: Date.now(),
+      code_ready_at: Date.now(), expires_at: Date.now() + 60_000, completed_at: null
+    };
+    const fake = fakeDb((sql) => {
+      if (sql.includes('FROM pair_requests WHERE id')) return row;
+      if (sql.includes("SET status = 'cancelled'")) return { id: 'pr_1' };
+      return null;
+    });
+
+    const response = await app.request('/api/pair-requests/pr_1/cancel', {
+      method: 'POST',
+      headers: { ...ORIGIN, 'Content-Type': 'application/json', Cookie: await sessionCookie(), 'X-CSRF-Token': CSRF }
+    }, makeEnv(fake.db));
+
+    const body = (await response.json()) as { data: { status: string } };
+    expect(response.status).toBe(200);
+    expect(body.data.status).toBe('cancelled');
+    expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = 'unpaired'"))).toBe(true);
+  });
 });
 
 function rateLimitDb(extra: Handler = () => null): FakeDb {
@@ -468,5 +512,70 @@ describe('pairing bot transitions', () => {
     );
 
     expect(response.status).toBe(400);
+  });
+
+  it('status connected mengembalikan 409 dan tidak mengubah bots bila UPDATE kondisional kalah balapan', async () => {
+    const fake = rateLimitDb((sql) => {
+      if (sql.includes('FROM pair_requests WHERE id')) return CODE_READY_ROW;
+      if (sql.includes("SET status = 'connected'")) return null;
+      return null;
+    });
+
+    const response = await app.request(
+      '/api/bot/pair-requests/pr_1/status',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer kunci', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'connected', phone_jid: '628123456789@s.whatsapp.net' })
+      },
+      makeEnv(fake.db, { BOT_API_KEY: 'kunci' })
+    );
+
+    expect(response.status).toBe(409);
+    expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = 'connected'"))).toBe(false);
+  });
+
+  it('status connected tetap 200 dan mengubah bots bila UPDATE kondisional menang', async () => {
+    const fake = rateLimitDb((sql) => {
+      if (sql.includes('FROM pair_requests WHERE id')) return CODE_READY_ROW;
+      if (sql.includes("SET status = 'connected'")) return { id: 'pr_1' };
+      return null;
+    });
+
+    const response = await app.request(
+      '/api/bot/pair-requests/pr_1/status',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer kunci', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'connected', phone_jid: '628123456789@s.whatsapp.net' })
+      },
+      makeEnv(fake.db, { BOT_API_KEY: 'kunci' })
+    );
+
+    const body = (await response.json()) as { data: { status: string } };
+    expect(response.status).toBe(200);
+    expect(body.data.status).toBe('connected');
+    expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = 'connected'"))).toBe(true);
+  });
+
+  it('status failed mengembalikan 409 dan tidak mengubah bots bila UPDATE kondisional kalah balapan', async () => {
+    const fake = rateLimitDb((sql) => {
+      if (sql.includes('FROM pair_requests WHERE id')) return CODE_READY_ROW;
+      if (sql.includes("SET status = 'failed'")) return null;
+      return null;
+    });
+
+    const response = await app.request(
+      '/api/bot/pair-requests/pr_1/status',
+      {
+        method: 'POST',
+        headers: { Authorization: 'Bearer kunci', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'failed', error_code: 'code_invalid' })
+      },
+      makeEnv(fake.db, { BOT_API_KEY: 'kunci' })
+    );
+
+    expect(response.status).toBe(409);
+    expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = ?2"))).toBe(false);
   });
 });
