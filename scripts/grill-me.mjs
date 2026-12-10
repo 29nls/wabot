@@ -210,8 +210,12 @@ function cmdAsk(argv) {
         (q) => q.answered_by === null && q.question === normalized
       );
       if (duplicate) return;
+      // Suffix dihitung dari pertanyaan milik run ini, bukan index array argumen:
+      // `ask` dipanggil terpisah per pertanyaan dan selalu menghasilkan index 0,
+      // yang dulu menabrak ID sehingga close hanya bisa menutup entri pertama.
+      const sameRun = state.prior_questions.filter((q) => q.id.startsWith(`${id}-q`)).length;
       state.prior_questions.push({
-        id: `${id}-q${index + 1}`,
+        id: `${id}-q${sameRun + index + 1}`,
         question: normalized,
         asked_at: now.toISOString(),
         deadline,
@@ -255,7 +259,12 @@ function updateQuestion(argv, by) {
   }
   try {
     const state = readState();
-    const question = state.prior_questions.find((q) => q.id === argv.id);
+    // ID bisa kolaps (ask dipanggil per pertanyaan). Untuk auto-answer pilih
+    // entri yang masih kosong dulu supaya tiga pertanyaan ber-ID sama tetap
+    // bisa ditutup satu per satu, bukan tertahan di entri pertama.
+    const matches = state.prior_questions.filter((q) => q.id === argv.id);
+    const question =
+      (by === 'auto' ? matches.find((q) => q.answered_by === null) : undefined) ?? matches[0];
     if (!question) {
       console.log(`Pertanyaan ${argv.id} tidak ditemukan.`);
       return;
