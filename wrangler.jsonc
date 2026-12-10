@@ -3,6 +3,9 @@
   "name": "wabot-control-plane",
   "main": "apps/web/src/worker.ts",
   "compatibility_date": "2026-11-01",
+  "triggers": {
+    "crons": ["17 3 * * *"]
+  },
   "assets": {
     "directory": "./dist/ui",
     "binding": "ASSETS",
