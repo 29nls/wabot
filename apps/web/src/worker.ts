@@ -50,6 +50,7 @@ const SESSION_COOKIE = 'wabot_session';
 const CSRF_HEADER = 'X-CSRF-Token';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const LOGIN_LIMIT = 5;
+const LOGIN_GLOBAL_LIMIT = 30;
 const LOGIN_WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 4096;
 /** Payload bot yang sah (XP 50 entri, sync grup) melebihi batas dashboard 4 KB. */
@@ -144,7 +145,9 @@ function hasValidCsrf(c: AppContext, session: SessionPayload): boolean {
 }
 
 function clientIp(c: AppContext): string {
-  return c.req.header('CF-Connecting-IP') ?? 'local';
+  // Tanpa CF-Connecting-IP (preview lokal / non-CF), pakai bucket khusus
+  // sendiri — bukan 'local' bersama yang bisa dikunci penyerang dari jauh.
+  return c.req.header('CF-Connecting-IP') ?? '__no_ip__';
 }
 
 function setSessionCookie(c: AppContext, token: string): void {
@@ -643,8 +646,17 @@ app.post('/api/auth/login', async (c) => {
     }
   }
 
+  // Rem ganda: global menahan serangan terdistribusi dari banyak IP (yang
+  // tidak pernah kena limiter per-IP), per-IP menahan satu sumber agresif.
   let limit: Awaited<ReturnType<typeof consumeRateLimit>>;
+  let globalLimit: Awaited<ReturnType<typeof consumeRateLimit>>;
   try {
+    globalLimit = await consumeRateLimit(
+      c.env.DB,
+      'login:__global__',
+      LOGIN_GLOBAL_LIMIT,
+      LOGIN_WINDOW_MS
+    );
     limit = await consumeRateLimit(c.env.DB, `login:${clientIp(c)}`, LOGIN_LIMIT, LOGIN_WINDOW_MS);
   } catch {
     // Tanpa tabel rate_limits tidak ada cara membatasi percobaan, jadi jangan
@@ -652,9 +664,13 @@ app.post('/api/auth/login', async (c) => {
     return fail(c, 503, 'schema_missing', 'Skema database belum disiapkan.');
   }
 
-  if (!limit.allowed) {
+  const limitedResetAt = Math.max(
+    globalLimit.allowed ? 0 : globalLimit.resetAt,
+    limit.allowed ? 0 : limit.resetAt
+  );
+  if (!globalLimit.allowed || !limit.allowed) {
     return fail(c, 429, 'rate_limited', 'Terlalu banyak percobaan. Coba lagi sebentar.', {
-      retry_after_seconds: Math.max(1, Math.ceil((limit.resetAt - Date.now()) / 1000))
+      retry_after_seconds: Math.max(1, Math.ceil((limitedResetAt - Date.now()) / 1000))
     });
   }
 
