@@ -31,6 +31,7 @@ import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './modera
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
 import { MessageDedup, messageDedupKey } from './message-dedup';
+import { PerGroupMessageQueue } from './message-queue';
 import { formatLevelText, formatTopText, kickCommand, resolveKickTarget, type LevelMember } from './level-top-kick';
 
 interface GroupSettings {
@@ -141,6 +142,7 @@ async function main(): Promise<void> {
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
   const messageDedup = new MessageDedup();
+  const messageQueue = new PerGroupMessageQueue();
   const spamWarnCooldownUntil = new Map<string, number>();
   const localMutes = new Map<string, number>();
   let flushingXp = false;
@@ -555,7 +557,16 @@ async function main(): Promise<void> {
           id: msg.key?.id
         });
         if (dedupKey && !messageDedup.checkAndAdd(dedupKey)) continue;
-        void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
+        // Serial per remoteJid (r-163): pesan satu grup urut datang,
+        // grup lain konkuren. Tanpa JID tidak ada grup untuk diseriali.
+        const remoteJid = msg.key?.remoteJid;
+        if (remoteJid) {
+          void messageQueue.enqueue(remoteJid, () =>
+            runGuarded('handleMessage', () => handleMessage(sock, msg), log)
+          );
+        } else {
+          void runGuarded('handleMessage', () => handleMessage(sock, msg), log);
+        }
       }
     });
 
