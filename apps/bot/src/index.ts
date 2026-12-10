@@ -133,6 +133,7 @@ async function main(): Promise<void> {
   );
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
+  const spamWarnCooldownUntil = new Map<string, number>();
   const localMutes = new Map<string, number>();
   let flushingXp = false;
   let reconnectAttempt = 0;
@@ -438,9 +439,30 @@ async function main(): Promise<void> {
       return;
     }
 
-    if (settings.anti_spam_enabled && sender) {
-      const tracker = spamTrackerFor(jid, settings);
-      if (tracker.isSpamming(sender)) {
+  if (settings.anti_spam_enabled && sender) {
+    const tracker = spamTrackerFor(jid, settings);
+    if (tracker.isSpamming(sender)) {
+      // Anti-link diperiksa sebelum return spam: pengguna isSpamming dengan
+      // tautan terlarang tetap di-delete/kick+audit antilink walau
+      // spam_action='warn' (yang tidak menghapus pesan spam biasa).
+      if (text) {
+        const linkDecision = antiLinkDecision(
+          settings.anti_link_mode,
+          text,
+          parseAllowlist(settings.link_allowlist)
+        );
+        if (linkDecision !== 'none') {
+          await enforceAntiLink({
+            sock: sock as unknown as AntiLinkSock,
+            jid,
+            msgKey: msg.key,
+            sender,
+            decision: linkDecision,
+            sendAudit: (entries) => api.sendAudit(entries)
+          });
+          return;
+        }
+      }
         // Admin/owner dilewati dari delete/warn/mute; metadata hanya di-fetch di jalur destruktif ini.
         if (
           await isPrivilegedSender(
@@ -475,9 +497,15 @@ async function main(): Promise<void> {
           });
           warningText = `Anda dimutekan ${MUTE_DURATION_MS / 60_000} menit karena terlalu banyak pesan dalam waktu singkat.`;
         }
-        await sock
-          .sendMessage(jid, { text: warningText })
-          .catch(() => undefined);
+        // Cooldown peringatan: dalam window spam, peringatan teks hanya
+        // dikirim sekali perpengguna per 60 detik; delete/mute/audit tetap.
+        const warnKey = `${jid}|${sender}`;
+        const nowMs = Date.now();
+        const suppressWarning = (spamWarnCooldownUntil.get(warnKey) ?? 0) > nowMs;
+        if (!suppressWarning) spamWarnCooldownUntil.set(warnKey, nowMs + 60_000);
+        if (!suppressWarning) {
+          await sock.sendMessage(jid, { text: warningText }).catch(() => undefined);
+        }
         void api
           .sendAudit([
             {

@@ -404,3 +404,65 @@ describe('enforceAntiLink privileged sender', () => {
     ]);
   });
 });
+
+// r-33: urutan moderasi. Pengguna isSpamming dengan tautan terlarang tetap
+// di-delete/kick+audit antilink walau spam_action='warn' (jalur spam warn
+// tidak menghapus pesan biasa). enforceAntiLink adalah jalur yang sama
+// yang kini dipanggil dari blok spam sebelum return.
+describe('spam x antilink ordering', () => {
+  const jid = 'g@g.us';
+  const msgKey = { remoteJid: jid, id: 'm-spam' };
+
+  function memberSock() {
+    const sendMessage = vi.fn(async () => undefined);
+    const groupParticipantsUpdate = vi.fn(async () => [{ status: '200' }]);
+    const groupMetadata = vi.fn(async () => ({
+      participants: [{ id: 'm@s.whatsapp.net', admin: null }]
+    }));
+    const sock = { sendMessage, groupParticipantsUpdate, groupMetadata } as unknown as AntiLinkSock;
+    return { sock, sendMessage, groupParticipantsUpdate };
+  }
+
+  it('mode warn + tautan terlarang (delete): pesan terhapus dan audit antilink_delete', async () => {
+    const { sock, sendMessage, groupParticipantsUpdate } = memberSock();
+    const sendAudit = vi.fn(async () => undefined);
+    // spam_action='warn' tidak mencapai enforceAntiLink bila blok spam
+    // return lebih dulu; urutan baru memanggilnya eksplisit dari blok spam.
+    const decision = antiLinkDecision('delete', 'lihat https://judi.example/x', []);
+    expect(decision).toBe('delete');
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'm@s.whatsapp.net',
+      decision: decision as 'delete',
+      sendAudit
+    });
+    expect(result).toBe('acted');
+    expect(sendMessage).toHaveBeenCalledWith(jid, { delete: msgKey });
+    expect(groupParticipantsUpdate).not.toHaveBeenCalled();
+    expect(sendAudit).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'antilink_delete' })
+    ]);
+  });
+
+  it('mode kick + tautan terlarang: dikeluarkan dan audit antilink_kick', async () => {
+    const { sock, groupParticipantsUpdate } = memberSock();
+    const sendAudit = vi.fn(async () => undefined);
+    const decision = antiLinkDecision('kick', 'lihat https://judi.example/x', []);
+    expect(decision).toBe('kick');
+    const result = await enforceAntiLink({
+      sock,
+      jid,
+      msgKey,
+      sender: 'm@s.whatsapp.net',
+      decision: decision as 'kick',
+      sendAudit
+    });
+    expect(result).toBe('acted');
+    expect(groupParticipantsUpdate).toHaveBeenCalledWith(jid, ['m@s.whatsapp.net'], 'remove');
+    expect(sendAudit).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'antilink_kick' })
+    ]);
+  });
+});
