@@ -107,7 +107,11 @@ async function main(): Promise<void> {
   const api = createBotApiClient({ baseUrl: env.apiUrl, apiKey: env.apiKey });
   const configCache = new ConfigCache<BotConfig>(
     () => api.getConfig() as Promise<BotConfig>,
-    10_000
+    10_000,
+    {
+      onFetchError: () =>
+        log('config fetch gagal; memakai cache basi (maks 5 menit)')
+    }
   );
   const xpBuffer = new XpBuffer(50, 60_000);
   const spamTrackers = new Map<string, SpamTracker>();
