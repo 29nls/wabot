@@ -26,10 +26,14 @@ npm install
 npm run db:migrate:local
 ```
 
-Buat hash password dashboard:
+Buat hash password dashboard. Password dibaca dari stdin/TTY tanpa echo (jangan lewat argumen CLI: argv tercatat di shell history dan terlihat di `ps`). Argumen opsional hanya iterations, dan nilainya harus tepat 100000 — Workers menolak PBKDF2 di atas itu dan verifikasi runtime menolak di bawah itu:
 
 ```bash
-npm run hash-password -- "kata sandi lokal"
+npm run hash-password
+```
+
+```bash
+printf '%s\n' 'kata sandi lokal' | npm run hash-password
 ```
 
 Salin `.dev.vars.example` menjadi `.dev.vars`, lalu isi:
