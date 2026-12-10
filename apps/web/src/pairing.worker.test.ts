@@ -579,3 +579,149 @@ describe('pairing bot transitions', () => {
     expect(fake.calls.some((call) => call.sql.includes("UPDATE bots SET status = ?2"))).toBe(false);
   });
 });
+
+// r-159: lease klaim pairing. Fake stateful meniru semantik SQL claim:
+// pending selalu bisa diklaim; dispatched bisa diklaim ulang setelah
+// expires_at (lease) lewat sampai attempts maksimum; sesudah itu expired.
+describe('pairing claim lease (r-159)', () => {
+  interface PairRow {
+    id: string;
+    bot_id: string;
+    phone_number: string;
+    status: string;
+    attempts: number;
+    expires_at: number | null;
+    created_at: number;
+  }
+
+  function leaseDb(initial: Partial<PairRow>) {
+    const row: PairRow = {
+      id: 'pr_lease',
+      bot_id: 'bot_1',
+      phone_number: '628123456789',
+      status: 'pending',
+      attempts: 0,
+      expires_at: Date.now() + 600_000,
+      created_at: Date.now() - 1000,
+      ...initial
+    };
+    const db = {
+      prepare(sql: string) {
+        const call = { sql, params: [] as unknown[] };
+        const statement = {
+          bind(...params: unknown[]) {
+            call.params = params;
+            return statement;
+          },
+          async first() {
+            if (sql.includes('INSERT INTO rate_limits')) {
+              return {
+                count: 1,
+                window_start: Number(call.params[1] ?? Date.now()),
+                expires_at: Number(call.params[2] ?? Date.now() + 60_000)
+              } as never;
+            }
+            if (sql.includes('SELECT session_version FROM bots')) {
+              return { session_version: 0 } as never;
+            }
+            if (sql.includes("SET status = 'dispatched', attempts = attempts + 1")) {
+              const [botIdParam, nowParam, maxAttempts, leaseExpiry] = call.params as [
+                string,
+                number,
+                number,
+                number
+              ];
+              const eligible =
+                row.bot_id === botIdParam &&
+                row.attempts < maxAttempts &&
+                (row.status === 'pending' ||
+                  (row.status === 'dispatched' && row.expires_at !== null && row.expires_at <= nowParam));
+              if (!eligible) return null as never;
+              row.status = 'dispatched';
+              row.attempts += 1;
+              row.expires_at = leaseExpiry;
+              return { ...row } as never;
+            }
+            return null as never;
+          },
+          async run() {
+            if (sql.includes("SET status = 'expired'") && sql.includes("status IN ('pending','code_ready')")) {
+              const now = Number(call.params[1] ?? 0);
+              if ((row.status === 'pending' || row.status === 'code_ready') && row.expires_at !== null && row.expires_at <= now) {
+                row.status = 'expired';
+              }
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            if (sql.includes("SET status = 'expired'") && sql.includes("status = 'dispatched'")) {
+              const [botIdParam, now, maxAttempts] = call.params as [string, number, number];
+              if (
+                row.bot_id === botIdParam &&
+                row.status === 'dispatched' &&
+                row.attempts >= maxAttempts &&
+                row.expires_at !== null &&
+                row.expires_at <= now
+              ) {
+                row.status = 'expired';
+              }
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            return { success: true, meta: { changes: 1 } } as never;
+          },
+          async all() {
+            return { results: [] } as never;
+          }
+        };
+        return statement;
+      },
+      async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+        return Promise.all(statements.map((statement) => statement.run()));
+      }
+    } as unknown as D1Database;
+    return { db, row };
+  }
+
+  async function claim(db: D1Database): Promise<{ request: { id: string; attempts: number } | null }> {
+    const response = await app.request(
+      '/api/bot/pair-requests/claim',
+      { method: 'POST', headers: { Authorization: 'Bearer kunci-lease' } },
+      makeEnv(db, { BOT_API_KEY: 'kunci-lease' })
+    );
+    const body = (await response.json()) as { data: { request: { id: string; attempts: number } | null } };
+    expect(response.status).toBe(200);
+    return body.data;
+  }
+
+  it('dispatched yang lease-nya lewat ter-klaim ulang oleh tick berikutnya', async () => {
+    const fake = leaseDb({});
+    const first = await claim(fake.db);
+    expect(first.request?.attempts).toBe(1);
+    expect(fake.row.status).toBe('dispatched');
+
+    // Lease belum lewat: tidak ada yang bisa diklaim.
+    expect((await claim(fake.db)).request).toBeNull();
+
+    // Lease lewat (bot gagal sebelumnya): permintaan sama diklaim ulang.
+    fake.row.expires_at = Date.now() - 1;
+    const retry = await claim(fake.db);
+    expect(retry.request?.id).toBe('pr_lease');
+    expect(retry.request?.attempts).toBe(2);
+  });
+
+  it('attempts maksimum: sesudah lease terakhir permintaan expired, bukan diklaim lagi', async () => {
+    const fake = leaseDb({});
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const result = await claim(fake.db);
+      expect(result.request?.attempts).toBe(attempt);
+      fake.row.expires_at = Date.now() - 1;
+    }
+    expect((await claim(fake.db)).request).toBeNull();
+    expect(fake.row.status).toBe('expired');
+    expect(fake.row.attempts).toBe(5);
+  });
+
+  it('pending yang TTL-nya lewat tetap expired oleh sweep, tidak diklaim', async () => {
+    const fake = leaseDb({ expires_at: Date.now() - 1 });
+    expect((await claim(fake.db)).request).toBeNull();
+    expect(fake.row.status).toBe('expired');
+  });
+});

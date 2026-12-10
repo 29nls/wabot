@@ -115,6 +115,44 @@ describe('startPairingLoop', () => {
     }
   });
 
+  it('pollOnce gagal: tick berikutnya mengklaim ulang permintaan yang sama sesudah lease (r-159)', async () => {
+    vi.useFakeTimers();
+    try {
+      // Meniru lease worker: klaim pertama dispatched; sampai lease lewat
+      // claim berikutnya null; sesudah itu permintaan sama kembali.
+      let claims = 0;
+      let pairingCalls = 0;
+      const reported: Array<{ id: string; code: string }> = [];
+      const d = deps({
+        claim: async () => {
+          claims += 1;
+          if (claims === 1) return { request: { id: 'pr_1', phone_number: '628123456789' } };
+          if (claims === 2) return { request: null }; // masih dalam lease
+          return { request: { id: 'pr_1', phone_number: '628123456789' } };
+        },
+        requestPairingCode: async () => {
+          pairingCalls += 1;
+          if (pairingCalls === 1) throw new Error('whatsapp menolak sesaat');
+          return 'ABCD-EFGH';
+        },
+        reportCode: async (id, code) => {
+          reported.push({ id, code });
+        }
+      });
+      const loop = startPairingLoop(d, 1000);
+      await vi.advanceTimersByTimeAsync(0); // tick 1: klaim, requestPairingCode gagal
+      expect(pairingCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000); // tick 2: lease aktif -> idle
+      expect(pairingCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000); // tick 3: klaim ulang request sama -> terkirim
+      expect(pairingCalls).toBe(2);
+      expect(reported).toEqual([{ id: 'pr_1', code: 'ABCDEFGH' }]);
+      loop.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('backoff eksponensial dan berhenti menembak request yang sama setelah batas kegagalan', async () => {
     vi.useFakeTimers();
     try {
