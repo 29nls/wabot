@@ -70,6 +70,7 @@ describe('ensureSchema', () => {
     const result = await ensureSchema(db);
 
     expect(result.applied).toEqual([]);
+    expect(result.locked).toBeUndefined();
     expect(batched).toBe(0);
   });
 
@@ -93,6 +94,8 @@ describe('ensureSchema', () => {
     const result = await ensureSchema(db);
 
     expect(result.applied).toEqual([]);
+    expect(result.locked).toBe(true);
+    expect(result.to).toBeLessThan(SCHEMA_VERSION);
     expect(result.from).toBe(1);
     expect(batched).toBe(0);
   });
