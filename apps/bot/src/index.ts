@@ -12,7 +12,7 @@ import { startPairingLoop, withTimeout } from './pairing';
 import { parseCommand, COMMAND_NAMES, type ParsedCommand } from './commands';
 import { sendPoll } from './poll';
 import { sendSticker } from './sticker';
-import { startGame, answerGame } from './games';
+import { answerGame, cancelAllGameSessions, startGame } from './games';
 import { startScheduler } from './scheduler';
 import { antiLinkDecision, kickSucceeded, SpamTracker } from './moderation';
 import { XpBuffer } from './xp-buffer';
@@ -269,8 +269,15 @@ async function main(): Promise<void> {
     }
 
     if (command.name === 'tebak') {
-      const started = startGame(jid, msg.key.participant ?? 'unknown', () => {
-        void sock.sendMessage(jid, { text: 'Waktu habis. Kata tidak terjawab.' });
+      // Fallback participant konsisten: 'unknown' di start maupun jawab,
+      // supaya equality di answerGame tidak pernah lolos senyap lewat ''.
+      const participant = msg.key.participant ?? 'unknown';
+      const started = startGame(jid, participant, () => {
+        // Kirim lewat socket terkini, bukan closure socket lama yang
+        // mungkin sudah mati saat reconnect; gagal kirim hanya di-log.
+        void (activeSock ?? sock)
+          .sendMessage(jid, { text: 'Waktu habis. Kata tidak terjawab.' })
+          .catch(() => log('sendMessage gagal'));
       });
       if (!started.isNew) {
         await sock.sendMessage(jid, { text: 'Masih ada ronde berjalan. Jawab dulu.' }).catch(() => log('sendMessage gagal'));
@@ -285,7 +292,7 @@ async function main(): Promise<void> {
     if (command.name === 'jawab') {
       const guess = command.rawArgs;
       if (!guess) return;
-      const result = answerGame(jid, guess, msg.key.participant ?? '');
+      const result = answerGame(jid, guess, msg.key.participant ?? 'unknown');
       if (result === 'none') {
         await sock.sendMessage(jid, { text: 'Tidak ada ronde aktif.' }).catch(() => log('sendMessage gagal'));
       } else if (result === 'wrong') {
@@ -619,6 +626,10 @@ async function main(): Promise<void> {
       pairing.stop();
       stopScheduler?.();
       stopScheduler = null;
+      // Ronde game terikat socket aktif: batalkan timer + sesi agar tidak
+      // ada pesan kedaluwarsa yang dikirim lewat socket mati sesudah
+      // reconnect, dan ronde lama tidak menggantung tanpa pemilik.
+      cancelAllGameSessions();
 
       const statusCode = (
         lastDisconnect?.error as { output?: { statusCode?: number } } | undefined

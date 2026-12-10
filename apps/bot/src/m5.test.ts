@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { parsePollArgs, sendPoll } from './poll';
-import { answerGame, getActiveWord, startGame } from './games';
+import { answerGame, cancelAllGameSessions, getActiveWord, hasActiveGame, startGame } from './games';
 import { startScheduler } from './scheduler';
 import { sendSticker } from './sticker';
 import { antiLinkDecision } from './moderation';
@@ -82,6 +82,23 @@ describe('games', () => {
     const { word } = startGame('game5@g.us', 'a@s.whatsapp.net', () => undefined);
     expect(answerGame('game5@g.us', word, 'b@s.whatsapp.net')).toBe('wrong');
     expect(answerGame('game5@g.us', word, 'a@s.whatsapp.net')).toBe('correct');
+  });
+
+  it('cancelAllGameSessions (reconnect) membatalkan ronde tanpa onExpire', async () => {
+    const onExpire = vi.fn();
+    startGame('game-reconnect@g.us', 'u@s.whatsapp.net', onExpire, 1000);
+    expect(hasActiveGame('game-reconnect@g.us')).toBe(true);
+    cancelAllGameSessions();
+    expect(hasActiveGame('game-reconnect@g.us')).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(onExpire).not.toHaveBeenCalled();
+    expect(answerGame('game-reconnect@g.us', 'apa', 'u@s.whatsapp.net')).toBe('none');
+  });
+
+  it('participant kosong konsisten: pembuka unknown hanya bisa dijawab unknown', () => {
+    const { word } = startGame('game-unknown@g.us', 'unknown', () => undefined);
+    expect(answerGame('game-unknown@g.us', word, '')).toBe('wrong');
+    expect(answerGame('game-unknown@g.us', word, 'unknown')).toBe('correct');
   });
 
   it('ronde kedaluwarsa memicu timer dan menjadi none', async () => {

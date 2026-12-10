@@ -77,5 +77,20 @@ export function getActiveWord(groupJid: string): string | null {
   return s.word;
 }
 
+// Socket aktif berakhir: ronde tidak boleh menggantung pada timer yang
+// akan mengirim lewat socket mati. Batalkan semua timer + sesi; ronde
+// baru hanya bisa dimulai setelah reconnect.
+export function cancelAllGameSessions(): void {
+  for (const s of sessions.values()) clearTimeout(s.timer);
+  sessions.clear();
+}
+
+export function cancelGameSession(groupJid: string): void {
+  const s = sessions.get(groupJid);
+  if (!s) return;
+  clearTimeout(s.timer);
+  sessions.delete(groupJid);
+}
+
 // Re-export for convenience
 export type { WASocket };
