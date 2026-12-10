@@ -2264,6 +2264,7 @@ app.post('/api/bot/groups/sync', async (c) => {
   const now = Date.now();
   const id = botId(c.env);
   const seen: string[] = [];
+  const items: Array<{ jid: string; name: string; memberCount: number; ownerJid: string | null }> = [];
 
   for (const item of groupsRaw) {
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
@@ -2289,25 +2290,31 @@ app.post('/api/bot/groups/sync', async (c) => {
         : 0;
     const ownerJid = typeof record.owner_jid === 'string' ? record.owner_jid : null;
 
-    await c.env.DB.prepare(
-      `INSERT INTO groups (jid, bot_id, name, owner_jid, member_count, is_active, joined_at, last_synced_at, last_active_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?6)
-       ON CONFLICT(jid) DO UPDATE SET
-         bot_id = ?2,
-         name = ?3,
-         owner_jid = COALESCE(?4, owner_jid),
-         member_count = ?5,
-         is_active = 1,
-         last_synced_at = ?6`
-    )
-      .bind(jid, id, name, ownerJid, memberCount, now)
-      .run();
-
-    await c.env.DB.prepare('INSERT OR IGNORE INTO group_settings (group_jid, updated_at) VALUES (?1, ?2)')
-      .bind(jid, now)
-      .run();
-
+    items.push({ jid, name, memberCount, ownerJid });
     seen.push(jid);
+  }
+
+  // Seluruh batch sudah tervalidasi di loop atas; tulis lewat satu DB.batch
+  // agar item tidak valid tidak meninggalkan upsert parsial (pola XP di bawah).
+  if (items.length > 0) {
+    const statements = items.flatMap((item) => [
+      c.env.DB.prepare(
+        `INSERT INTO groups (jid, bot_id, name, owner_jid, member_count, is_active, joined_at, last_synced_at, last_active_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?6)
+         ON CONFLICT(jid) DO UPDATE SET
+           bot_id = ?2,
+           name = ?3,
+           owner_jid = COALESCE(?4, owner_jid),
+           member_count = ?5,
+           is_active = 1,
+           last_synced_at = ?6`
+      ).bind(item.jid, id, item.name, item.ownerJid, item.memberCount, now),
+      c.env.DB.prepare('INSERT OR IGNORE INTO group_settings (group_jid, updated_at) VALUES (?1, ?2)').bind(
+        item.jid,
+        now
+      )
+    ]);
+    await c.env.DB.batch(statements);
   }
 
   let deactivated = 0;

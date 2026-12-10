@@ -50,6 +50,10 @@ function fakeDb(options: { group?: typeof GROUP | null; settings?: typeof SETTIN
           return statement;
         },
         async first() {
+          if (sql.includes('INSERT INTO rate_limits')) {
+            const now = Date.now();
+            return { count: 1, window_start: now, expires_at: now + 60_000 } as never;
+          }
           if (sql.includes('SELECT session_version FROM bots')) return { session_version: 0 } as never;
           if (sql.includes('SELECT jid, name, owner_jid')) return (options.group ?? null) as never;
           if (sql.includes('SELECT jid FROM groups')) return (options.group ? { jid: JID } : null) as never;
@@ -78,7 +82,8 @@ function makeEnv(db: D1Database): Env {
     DB: db,
     ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
     DASHBOARD_PASSWORD_HASH: 'pbkdf2$100000$c2FsdA$aGFzaA',
-    SESSION_SECRET: SECRET
+    SESSION_SECRET: SECRET,
+    BOT_API_KEY: 'bot-key-uji-yang-panjang'
   };
 }
 
@@ -202,5 +207,63 @@ describe('API grup', () => {
     expect(audit?.sql).toContain("'owner'");
     expect(audit?.sql).toContain("'settings.update'");
     expect(audit?.params[1]).toBe(JID);
+  });
+
+  // r-2026-12-08T1600-167: sync grup tervalidasi penuh sebelum tulisan apa pun.
+  it('sync grup dengan 1 item tidak valid menolak 400 dan tidak menulis apa pun', async () => {
+    const fake = fakeDb();
+    const response = await app.request(
+      '/api/bot/groups/sync',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer bot-key-uji-yang-panjang',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          groups: [
+            { jid: JID, name: 'Grup Valid' },
+            { jid: 'bukan-grup', name: 'Grup Invalid' }
+          ],
+          complete: true
+        })
+      },
+      makeEnv(fake.db)
+    );
+
+    expect(response.status).toBe(400);
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT INTO groups'))).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT OR IGNORE INTO group_settings'))).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.sql.includes('UPDATE groups SET is_active = 0'))).toHaveLength(0);
+  });
+
+  it('sync grup yang sah meng-upsert semua grup dan tetap menjalankan deaktivasi complete', async () => {
+    const fake = fakeDb();
+    const otherJid = '120363099988877766@g.us';
+    const response = await app.request(
+      '/api/bot/groups/sync',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer bot-key-uji-yang-panjang',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          groups: [
+            { jid: JID, name: 'Grup Satu', member_count: 3 },
+            { jid: otherJid, name: 'Grup Dua' }
+          ],
+          complete: true
+        })
+      },
+      makeEnv(fake.db)
+    );
+    const body = (await response.json()) as { data: { synced: number } };
+
+    expect(response.status).toBe(200);
+    expect(body.data.synced).toBe(2);
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT INTO groups'))).toHaveLength(2);
+    expect(fake.calls.filter((call) => call.sql.includes('INSERT OR IGNORE INTO group_settings'))).toHaveLength(2);
+    expect(fake.calls.filter((call) => call.sql.includes('UPDATE groups SET is_active = 0'))).toHaveLength(1);
   });
 });
