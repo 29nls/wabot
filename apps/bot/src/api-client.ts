@@ -201,7 +201,13 @@ export function createBotApiClient(options: BotApiClientOptions) {
     },
 
     async sendXp(
-      updates: Array<{ group_jid: string; user_jid: string; push_name?: string | null; delta: number }>,
+      updates: Array<{
+        group_jid: string;
+        user_jid: string;
+        push_name?: string | null;
+        delta: number;
+        messages?: number;
+      }>,
       idempotencyKey: string
     ): Promise<unknown> {
       return request('/api/bot/members/xp', { updates }, { 'Idempotency-Key': idempotencyKey });

@@ -2,7 +2,7 @@ import makeWASocket, { DisconnectReason, normalizeMessageContent, type WAMessage
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
-import { createBotApiClient } from './api-client';
+import { createBotApiClient, BotApiError } from './api-client';
 import { backoffDelay, shouldExitForSocketSilence } from './backoff';
 import { useAtomicAuthState } from './auth-state';
 import { acquireAuthLock } from './auth-lock';
@@ -24,6 +24,7 @@ import { handleParticipants as handleParticipantsEvent } from './participants';
 import { messageText } from './message-text';
 import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 import { installProcessGuards, runGuarded } from './process-guard';
+import { splitXpUpdate } from './xp-wire';
 
 interface GroupSettings {
   prefix: string;
@@ -168,16 +169,20 @@ async function main(): Promise<void> {
     flushingXp = true;
     const updates = xpBuffer.drain();
     try {
+      // Pecah entri agregat > 1000 delta (batas worker) dan sertakan jumlah
+      // pesan nyata per entri; tanpa ini satu anggota aktif menumpuk delta
+      // besar dan seluruh batch ditolak 400.
       await api.sendXp(
-        updates.map((update) => ({
-          group_jid: update.groupJid,
-          user_jid: update.userJid,
-          push_name: update.pushName,
-          delta: update.delta
-        })),
+        updates.flatMap((update) => splitXpUpdate(update)),
         `xp-${env.botId}-${Date.now()}`
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof BotApiError && error.status === 400) {
+        // Penolakan permanen: retry isi buffer yang sama tidak akan lolos.
+        // Log lalu buang; jangan kembalikan ke buffer.
+        log(`flush XP ditolak 400 (${error.code ?? 'invalid_request'}); batch dibuang`);
+        return;
+      }
       // Kembalikan ke buffer supaya tidak hilang saat API sesaat gagal.
       for (const update of updates) xpBuffer.record(update);
       log('flush XP gagal; data dikembalikan ke buffer');
@@ -292,7 +297,7 @@ async function main(): Promise<void> {
         if (awardXp && userJid) {
           const key = `game-${jid}-${userJid}-${Date.now()}`;
           void api
-            .sendXp([{ group_jid: jid, user_jid: userJid, delta: 25 }], key)
+            .sendXp([{ group_jid: jid, user_jid: userJid, delta: 25, messages: 1 }], key)
             .catch(() => log('gagal mengirim XP game'));
         }
       }
