@@ -107,6 +107,9 @@ export async function verifySession(
     if (parts.length !== 2) return null;
 
     const [body, signature] = parts;
+    // Tolak encoding non-kanonik: mutasi bit padding pada karakter terakhir
+    // ter-decode menjadi byte identik, jadi bentuk kanonik wajib sama persis.
+    if (!constantTimeEqualText(toBase64Url(fromBase64Url(signature)), signature)) return null;
     const valid = await crypto.subtle.verify(
       'HMAC',
       await hmacKey(secret),
