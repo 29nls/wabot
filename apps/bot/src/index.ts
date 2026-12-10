@@ -18,7 +18,7 @@ import { XpBuffer } from './xp-buffer';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce } from './group-sync';
 import { renderTemplate } from './templates';
-import { isParticipantAdmin, isBotAdmin } from './admin';
+import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded } from './admin';
 
 interface GroupSettings {
   prefix: string;
@@ -351,7 +351,16 @@ async function main(): Promise<void> {
         return;
       }
       try {
-        await sock.groupParticipantsUpdate(jid, [target], 'remove');
+        const result = await sock.groupParticipantsUpdate(jid, [target], 'remove');
+        if (!participantUpdateSucceeded(result, target)) {
+          await sock.sendMessage(jid, { text: 'Gagal mengeluarkan anggota.' });
+          void api
+            .sendAudit([
+              { group_jid: jid, actor_jid: sender, action: 'kick_failed', target_jid: target, detail: null }
+            ])
+            .catch(() => undefined);
+          return;
+        }
         await sock.sendMessage(jid, { text: `Dikeluarkan: ${target.split('@')[0]}` });
         void api
           .sendAudit([{ group_jid: jid, actor_jid: sender, action: 'kick', target_jid: target, detail: null }])
