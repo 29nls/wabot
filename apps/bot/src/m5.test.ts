@@ -125,6 +125,39 @@ describe('scheduler', () => {
     stop();
   });
 
+  it('melewati tick yang tumpang tindih (single-flight)', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api = {
+      getSchedules: vi.fn(async () => {
+        await gate;
+        return { schedules: [{ id: 'sm_3', group_jid: 'g@g.us', message: 'halo', repeat_sec: 0 }] };
+      }),
+      claimSchedule: vi.fn(async () => ({ claimed: true })),
+      reportExecuted: vi.fn(async () => ({})),
+      runMaintenance: vi.fn(async () => ({}))
+    };
+    const { sock, sendMessage } = fakeSock();
+    const stop = startScheduler({
+      api: api as never,
+      sock: () => sock,
+      log: () => undefined,
+      intervalMs: 1000
+    });
+
+    // Tick pertama menggantung di getSchedules; tick kedua/ketiga harus dilewati.
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(api.getSchedules).toHaveBeenCalledTimes(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.claimSchedule).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it('melewati pengiriman saat socket belum ada', async () => {
     const api = {
       getSchedules: vi.fn(async () => ({
