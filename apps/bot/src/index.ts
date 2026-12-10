@@ -32,7 +32,7 @@ import { syncGroupsOnce, debouncedSyncGroups } from './group-sync';
 import { renderTemplate } from './templates';
 import { isParticipantAdmin, isBotAdmin, participantUpdateSucceeded, type GroupMetadata } from './admin';
 import { handleParticipants as handleParticipantsEvent } from './participants';
-import { messageText } from './message-text';
+import { extractMessageText, messageText } from './message-text';
 import { enforceAntiLink, isPrivilegedSender, type AntiLinkSock } from './moderation-action';
 import { installProcessGuards, runGuarded } from './process-guard';
 import { splitXpUpdate } from './xp-wire';
