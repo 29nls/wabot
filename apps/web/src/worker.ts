@@ -2470,20 +2470,30 @@ app.post('/api/bot/members/xp', async (c) => {
   }
 
   // Satu statement per anggota (UPSERT dengan increment di SQL), satu batch.
-  await c.env.DB.batch(
-    updates.map((update) =>
-      c.env.DB.prepare(
-        `INSERT INTO members (group_jid, user_jid, push_name, xp, level, message_count, joined_at, last_active_at)
-         VALUES (?1, ?2, ?3, ?4, CAST(floor(sqrt(?4 / 100.0)) AS INTEGER) + 1, ?5, ?6, ?6)
-         ON CONFLICT(group_jid, user_jid) DO UPDATE SET
-           xp = members.xp + excluded.xp,
-           level = CAST(floor(sqrt((members.xp + excluded.xp) / 100.0)) AS INTEGER) + 1,
-           push_name = COALESCE(excluded.push_name, members.push_name),
-           message_count = members.message_count + excluded.message_count,
-           last_active_at = excluded.last_active_at`
-      ).bind(update.group_jid, update.user_jid, update.push_name, update.delta, update.messages, now)
-    )
-  );
+  // Batch gagal: lepas klaim supaya retry dengan key sama dicoba lagi —
+  // tanpa ini retry dijawab duplicate:true dan XP hilang senyap.
+  try {
+    await c.env.DB.batch(
+      updates.map((update) =>
+        c.env.DB.prepare(
+          `INSERT INTO members (group_jid, user_jid, push_name, xp, level, message_count, joined_at, last_active_at)
+           VALUES (?1, ?2, ?3, ?4, CAST(floor(sqrt(?4 / 100.0)) AS INTEGER) + 1, ?5, ?6, ?6)
+           ON CONFLICT(group_jid, user_jid) DO UPDATE SET
+             xp = members.xp + excluded.xp,
+             level = CAST(floor(sqrt((members.xp + excluded.xp) / 100.0)) AS INTEGER) + 1,
+             push_name = COALESCE(excluded.push_name, members.push_name),
+             message_count = members.message_count + excluded.message_count,
+             last_active_at = excluded.last_active_at`
+        ).bind(update.group_jid, update.user_jid, update.push_name, update.delta, update.messages, now)
+      )
+    );
+  } catch (error) {
+    await c.env.DB.prepare('DELETE FROM bot_idempotency WHERE key = ?1 AND bot_id = ?2')
+      .bind(idempotencyKey, bot)
+      .run()
+      .catch(() => undefined);
+    throw error;
+  }
 
   return ok(c, { applied: true, duplicate: false, count: updates.length });
 });

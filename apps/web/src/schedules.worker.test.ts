@@ -620,3 +620,105 @@ describe('bot mutes', () => {
     expect(response.status).toBe(404);
   });
 });
+
+// r-24: klaim idempotensi XP yang menggantung bila DB.batch gagal.
+// Fake khusus: klaim bot_idempotency bekerja seperti D1 asli (Set), batch
+// XP bisa dipaksa gagal sekali, lalu retry dengan key sama harus diterapkan.
+describe('bot xp claim release', () => {
+  const XP_KEY = 'xp-r24-1';
+  const XP_BODY = JSON.stringify({
+    updates: [
+      { group_jid: GROUP, user_jid: '628111@s.whatsapp.net', push_name: 'Uji', delta: 5, messages: 1 }
+    ]
+  });
+
+  function xpDb(failFirstBatch: boolean): { db: D1Database; calls: FakeCall[] } {
+    const calls: FakeCall[] = [];
+    const claimed = new Set<string>();
+    let batchAttempts = 0;
+    const db = {
+      prepare(sql: string) {
+        const call: FakeCall = { sql, params: [] };
+        calls.push(call);
+        const statement = {
+          bind(...params: unknown[]) {
+            call.params = params;
+            return statement;
+          },
+          async first() {
+            if (sql.includes('INSERT INTO rate_limits')) {
+              return {
+                count: 1,
+                window_start: Number(call.params[1] ?? Date.now()),
+                expires_at: Date.now() + 60_000
+              } as never;
+            }
+            return null as never;
+          },
+          async run() {
+            if (sql.includes('INSERT INTO bot_idempotency')) {
+              const key = String(call.params[0] ?? '');
+              if (claimed.has(key)) return { success: true, meta: { changes: 0 } } as never;
+              claimed.add(key);
+              return { success: true, meta: { changes: 1 } } as never;
+            }
+            if (sql.includes('DELETE FROM bot_idempotency')) {
+              claimed.delete(String(call.params[0] ?? ''));
+            }
+            return { success: true, meta: { changes: 1 } } as never;
+          },
+          async all() {
+            if (sql.includes('SELECT jid FROM groups')) {
+              return { results: [{ jid: GROUP }] } as never;
+            }
+            return { results: [] } as never;
+          }
+        };
+        return statement;
+      },
+      async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+        batchAttempts += 1;
+        if (failFirstBatch && batchAttempts === 1) throw new Error('batch gagal paksa');
+        return Promise.all(statements.map((statement) => statement.run()));
+      }
+    } as unknown as D1Database;
+    return { db, calls };
+  }
+
+  function xpRequest(): RequestInit {
+    return {
+      method: 'POST',
+      headers: { ...botHeaders(), 'Idempotency-Key': XP_KEY },
+      body: XP_BODY
+    };
+  }
+
+  const XP_PATH = '/api/bot/members/xp';
+
+  it('batch gagal melepas klaim; retry key sama diterapkan, bukan duplicate', async () => {
+    const fake = xpDb(true);
+    const first = await jsonRequest(XP_PATH, xpRequest(), fake.db);
+    expect(first.status).toBe(500);
+
+    expect(
+      fake.calls.some(
+        (call) =>
+          call.sql.includes('DELETE FROM bot_idempotency') && call.params[0] === XP_KEY && call.params[1] === 'bot_1'
+      )
+    ).toBe(true);
+
+    const retry = await jsonRequest(XP_PATH, xpRequest(), fake.db);
+    expect(retry.status).toBe(200);
+    const body = (await retry.json()) as { data: { applied: boolean; duplicate: boolean; count: number } };
+    expect(body.data).toMatchObject({ applied: true, duplicate: false, count: 1 });
+  });
+
+  it('batch sukses tetap duplicate pada key sama', async () => {
+    const fake = xpDb(false);
+    const first = await jsonRequest(XP_PATH, xpRequest(), fake.db);
+    expect(first.status).toBe(200);
+    const second = await jsonRequest(XP_PATH, xpRequest(), fake.db);
+    const body = (await second.json()) as { data: { applied: boolean; duplicate: boolean } };
+    expect(body.data).toMatchObject({ applied: false, duplicate: true });
+  });
+});
