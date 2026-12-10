@@ -1,6 +1,45 @@
+// TLD yang cukup umum untuk dikenali tanpa skema. Sengaja konservatif supaya
+// pesan biasa (nama file, nomor versi) tidak ikut dihapus.
+const COMMON_TLDS = [
+  'com',
+  'net',
+  'org',
+  'info',
+  'biz',
+  'xyz',
+  'me',
+  'co',
+  'io',
+  'id',
+  'tv',
+  'link',
+  'site',
+  'online',
+  'store',
+  'app',
+  'dev',
+  'ly',
+  'ee'
+];
+
+// Kandidat tautan: dengan skema, atau tanpa skema (wa.me/xxx, t.me/grup,
+// chat.whatsapp.com/xxx, www.domain.com, domain.tld/path).
+const URL_CANDIDATE_RE = new RegExp(
+  [
+    String.raw`https?:\/\/[^\s]+`,
+    String.raw`(?:^|[\s(\[<"'“‘])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:${COMMON_TLDS.join('|')})(?::\d+)?(?:\/[^\s]*)?)`
+  ].join('|'),
+  'gi'
+);
+
 export function extractUrls(text: string): string[] {
-  const matches = text.match(/https?:\/\/[^\s]+/gi) ?? [];
-  return matches.map((url) => url.replace(/[.,!?;:)]+$/, ''));
+  const found: string[] = [];
+  for (const match of text.matchAll(URL_CANDIDATE_RE)) {
+    let url = (match[1] ?? match[0]).replace(/[.,!?;:)\]]+$/, '');
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    found.push(url);
+  }
+  return found;
 }
 
 export function domainOf(url: string): string {
