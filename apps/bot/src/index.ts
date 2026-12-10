@@ -21,7 +21,6 @@ import { answerGame, cancelAllGameSessions, startGame } from './games';
 import { startScheduler } from './scheduler';
 import {
   antiLinkDecision,
-  extractMessageText,
   kickSucceeded,
   shouldProcessMessageUpsert,
   SpamTracker
@@ -393,10 +392,10 @@ async function main(): Promise<void> {
     const jid = msg.key.remoteJid;
     if (!jid || !jid.endsWith('@g.us') || msg.key.fromMe) return;
 
-    const extracted = extractMessageText(msg.message);
-    // Edit hanya memakai teks unwrap-nya untuk moderasi; pesan normal tetap
-    // memakai messageText agar caption media berhenti lolos anti-link.
-    const text = extracted.edited ? extracted.text : messageText(msg);
+    const extracted = extractMessageText(msg);
+    // extractMessageText mengembalikan caption media sekaligus isi edit
+    // yang sudah di-unwrap, jadi teksnya aman untuk moderasi anti-link/spam.
+    const text = extracted.text;
     const sender = msg.key.participant ?? '';
 
     let config: BotConfig;
