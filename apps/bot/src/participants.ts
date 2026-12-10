@@ -3,7 +3,13 @@ import { renderTemplate } from './templates';
 
 export interface ParticipantEvent {
   id: string;
-  participants: Array<{ id: string }>;
+  participants: Array<{
+    id: string;
+    /** Name the contact set themselves (Baileys notify); preferred display name. */
+    notify?: string;
+    /** Name saved by the bot owner (Baileys name); fallback bila notify kosong. */
+    name?: string;
+  }>;
   action: string;
 }
 
@@ -34,15 +40,20 @@ export async function handleParticipants(
   const template = isAdd ? group.settings.welcome_template : group.settings.goodbye_template;
   if (!enabled || !template.trim()) return;
 
-  for (const participant of event.participants.map((item) => item.id)) {
-    const name = participant.split('@')[0];
+  for (const participant of event.participants) {
+    const id = participant.id;
+    // Jangan pernah mencetak nomor telepon ke grup. Nama tampilan: notify
+    // (nama yang diset kontak), lalu name tersimpan, lalu generik. Mention
+    // welcome tetap memakai @nomor karena WhatsApp me-render mention dari
+    // mentions[], bukan dari teks; teks mention hanya fallback tampilan.
+    const displayName = participant.notify?.trim() || participant.name?.trim() || 'anggota';
     const text = renderTemplate(template, {
-      mention: `@${name}`,
-      name,
+      mention: `@${displayName}`,
+      name: displayName,
       group: group.name,
       memberCount: group.member_count
     });
-    const content = isAdd ? { text, mentions: [participant] } : { text };
+    const content = isAdd ? { text, mentions: [id] } : { text };
     await sock
       .sendMessage(event.id, content)
       .catch(() => log(isAdd ? 'gagal mengirim pesan selamat datang' : 'gagal mengirim pesan goodbye'));

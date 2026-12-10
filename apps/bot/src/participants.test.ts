@@ -22,13 +22,23 @@ function makeGroup(overrides: Partial<ParticipantGroup['settings']> = {}): Parti
 }
 
 const member = { id: '628111@s.whatsapp.net' };
+const memberNamed = { id: '628111@s.whatsapp.net', notify: 'Budi' };
 
 describe('handleParticipants', () => {
   it('mengirim welcome dengan mention saat anggota baru masuk', async () => {
     const { sock, sendMessage } = fakeSock();
     await handleParticipants(sock, { id: 'g1@g.us', participants: [member], action: 'add' }, makeGroup());
     expect(sendMessage).toHaveBeenCalledWith('g1@g.us', {
-      text: 'Halo @628111, selamat datang di *Grup A*!',
+      text: 'Halo @anggota, selamat datang di *Grup A*!',
+      mentions: ['628111@s.whatsapp.net']
+    });
+  });
+
+  it('memakai notify sebagai nama tampilan welcome bila tersedia', async () => {
+    const { sock, sendMessage } = fakeSock();
+    await handleParticipants(sock, { id: 'g1@g.us', participants: [memberNamed], action: 'add' }, makeGroup());
+    expect(sendMessage).toHaveBeenCalledWith('g1@g.us', {
+      text: 'Halo @Budi, selamat datang di *Grup A*!',
       mentions: ['628111@s.whatsapp.net']
     });
   });
@@ -43,14 +53,24 @@ describe('handleParticipants', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it('mengirim goodbye saat anggota keluar', async () => {
+  it('mengirim goodbye saat anggota keluar tanpa mencetak nomor telepon', async () => {
     const { sock, sendMessage } = fakeSock();
     await handleParticipants(
       sock,
       { id: 'g1@g.us', participants: [member], action: 'remove' },
       makeGroup()
     );
-    expect(sendMessage).toHaveBeenCalledWith('g1@g.us', { text: '628111 keluar dari grup.' });
+    expect(sendMessage).toHaveBeenCalledWith('g1@g.us', { text: 'anggota keluar dari grup.' });
+  });
+
+  it('memakai notify sebagai nama tampilan goodbye bila tersedia', async () => {
+    const { sock, sendMessage } = fakeSock();
+    await handleParticipants(
+      sock,
+      { id: 'g1@g.us', participants: [memberNamed], action: 'remove' },
+      makeGroup()
+    );
+    expect(sendMessage).toHaveBeenCalledWith('g1@g.us', { text: 'Budi keluar dari grup.' });
   });
 
   it('tidak mengirim goodbye saat goodbye_enabled=0', async () => {
