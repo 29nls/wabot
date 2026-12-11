@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   getHealth,
+  getOverview,
   getSession,
   login,
   logout,
   logoutAll,
   type BotStatus,
   type HealthData,
+  type OverviewData,
   type SessionData
 } from './api';
 import { AppShell, BrandLine, ThemeToggle } from './Shell';
@@ -238,6 +240,8 @@ interface HomePageProps {
 
 function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
   const [health, setHealth] = useState<HealthView>({ kind: 'loading' });
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [overviewError, setOverviewError] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [loggingOutAll, setLoggingOutAll] = useState(false);
@@ -260,6 +264,24 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
   useEffect(() => {
     void loadHealth();
   }, [loadHealth]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getOverview().then((result) => {
+      if (cancelled) return;
+      if (result.status === 200 && result.body?.ok) {
+        setOverview(result.body.data);
+        setOverviewError(false);
+      } else {
+        setOverviewError(true);
+      }
+    }).catch(() => {
+      if (!cancelled) setOverviewError(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -394,6 +416,47 @@ function HomePage({ session, onLogout, onNavigate, onRefresh }: HomePageProps) {
               <dd className="status-plain">{heartbeat}</dd>
             </div>
           </dl>
+        </section>
+
+        <section className="status-board" aria-labelledby="activity-title">
+          <div className="board-header">
+            <h2 id="activity-title">Aktivitas</h2>
+            <span className="microcopy">7 hari terakhir</span>
+          </div>
+          {overviewError ? (
+            <p className="field-help">Ringkasan aktivitas tidak bisa dimuat.</p>
+          ) : overview === null ? (
+            <p className="field-help">Memuat aktivitas...</p>
+          ) : (
+            <>
+              <dl className="status-list">
+                <div className="status-row">
+                  <dt>Pesan hari ini</dt>
+                  <dd className="status-plain">{overview.messages_today}</dd>
+                </div>
+                <div className="status-row">
+                  <dt>Command hari ini</dt>
+                  <dd className="status-plain">{overview.commands_today}</dd>
+                </div>
+                <div className="status-row">
+                  <dt>Grup aktif</dt>
+                  <dd className="status-plain">{overview.active_groups}</dd>
+                </div>
+              </dl>
+              <ul className="spark-list" aria-label="Pesan masuk per hari">
+                {overview.sparkline.length === 0 ? (
+                  <li className="field-help">Belum ada data harian.</li>
+                ) : (
+                  overview.sparkline.map((point) => (
+                    <li key={point.date}>
+                      <span className="mono-value">{point.date}</span>
+                      <span>{point.messages} pesan</span>
+                    </li>
+                  ))
+                )}
+              </ul>
+            </>
+          )}
         </section>
 
         <section className="foundation-board" aria-labelledby="foundation-title">

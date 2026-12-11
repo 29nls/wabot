@@ -224,6 +224,23 @@ function readField(body: unknown, name: string): unknown {
   return (body as Record<string, unknown>)[name];
 }
 
+/** Tanggal kalender Jakarta (UTC+7) sebagai YYYY-MM-DD; dipakai kunci daily_stats. */
+function jakartaDate(epochMs: number): string {
+  return new Date(epochMs + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/** Delta counter harian dari daemon; undefined bila field tidak dikirim. */
+function parseStatsDelta(raw: unknown): { messages_in: number; commands_used: number } | null | 'invalid' {
+  if (raw === undefined) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'invalid';
+  const record = raw as Record<string, unknown>;
+  const valid = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10_000;
+  if (!valid(record.messages_in) || !valid(record.commands_used)) return 'invalid';
+  if (Object.keys(record).length !== 2) return 'invalid';
+  return { messages_in: record.messages_in, commands_used: record.commands_used };
+}
+
 function botId(env: Env): string {
   return env.BOT_ID && /^[A-Za-z0-9_-]{1,64}$/.test(env.BOT_ID) ? env.BOT_ID : 'bot_1';
 }
@@ -1205,8 +1222,7 @@ app.get('/api/overview', async (c) => {
   if (!(await sessionVersionValid(c, session))) return fail(c, 401, 'unauthorized', 'Sesi tidak valid.');
 
   const id = botId(c.env);
-  const jakartaNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
-  const today = jakartaNow.toISOString().slice(0, 10);
+  const today = jakartaDate(Date.now());
 
   const activeGroups = await c.env.DB.prepare(
     'SELECT COUNT(*) AS c FROM groups WHERE bot_id = ?1 AND is_active = 1'
@@ -2082,6 +2098,11 @@ app.post('/api/bot/heartbeat', async (c) => {
     return fail(c, 400, 'invalid_request', 'app_version tidak valid.');
   }
 
+  const stats = parseStatsDelta(readField(parsed.body, 'stats'));
+  if (stats === 'invalid') {
+    return fail(c, 400, 'invalid_request', 'stats harus berisi messages_in dan commands_used bilangan bulat 0..10000.');
+  }
+
   const now = Date.now();
   await c.env.DB.prepare(
     `UPDATE bots SET status = COALESCE(?2, status), last_seen_at = ?3,
@@ -2090,6 +2111,20 @@ app.post('/api/bot/heartbeat', async (c) => {
   )
     .bind(botId(c.env), status, now, typeof appVersion === 'string' ? appVersion : null)
     .run();
+
+  if (stats) {
+    // Delta dari daemon, bukan angka absolut: dua heartbeat yang datang
+    // bersamaan tidak saling menimpa, cukup dijumlahkan.
+    await c.env.DB.prepare(
+      `INSERT INTO daily_stats (stat_date, bot_id, messages_in, commands_used)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(stat_date, bot_id) DO UPDATE SET
+         messages_in = daily_stats.messages_in + excluded.messages_in,
+         commands_used = daily_stats.commands_used + excluded.commands_used`
+    )
+      .bind(jakartaDate(now), botId(c.env), stats.messages_in, stats.commands_used)
+      .run();
+  }
 
   return ok(c, { last_seen_at: now });
 });

@@ -1078,6 +1078,26 @@ a {
   line-height: 1.6;
 }
 
+.spark-list {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spark-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.spark-list li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+
 @media (max-width: 900px) {
   .auth-page {
     grid-template-columns: 1fr;

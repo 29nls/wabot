@@ -483,6 +483,45 @@ describe('heartbeat bot', () => {
     expect(update?.params[3]).toBe('0.1.0');
   });
 
+  it('mencatat delta stats harian dari heartbeat', async () => {
+    const fake = securityDb();
+    const response = await app.request(
+      '/api/bot/heartbeat',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${BOT_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stats: { messages_in: 7, commands_used: 2 } })
+      },
+      makeEnv(fake.db)
+    );
+
+    expect(response.status).toBe(200);
+    const upsert = fake.calls.find((call) => call.sql.includes('INSERT INTO daily_stats'));
+    expect(upsert?.params.slice(1)).toEqual(['bot_1', 7, 2]);
+    expect(upsert?.sql).toContain('ON CONFLICT(stat_date, bot_id) DO UPDATE');
+  });
+
+  it('menolak stats yang bukan bilangan bulat atau di luar batas', async () => {
+    for (const stats of [
+      { messages_in: -1, commands_used: 0 },
+      { messages_in: 1.5, commands_used: 0 },
+      { messages_in: 10_001, commands_used: 0 },
+      { messages_in: 1 },
+      { messages_in: 1, commands_used: 0, extra: 1 }
+    ]) {
+      const response = await app.request(
+        '/api/bot/heartbeat',
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${BOT_KEY}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stats })
+        },
+        makeEnv(securityDb().db)
+      );
+      expect(response.status).toBe(400);
+    }
+  });
+
   it('menolak heartbeat tanpa Bearer dan status yang tidak dikenal', async () => {
     const noKey = await app.request(
       '/api/bot/heartbeat',

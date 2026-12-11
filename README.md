@@ -86,6 +86,9 @@ npm run db:migrate:local
 
 - `migrations/0001_init.sql`: tabel `bots`, `pair_requests`, `groups`, `group_settings`, `members`, `commands`, `audit_log`, `events`, `media_files`, `daily_stats`, plus indeks dan baris bot awal.
 - `migrations/0002_auth_rate_limits.sql`: tabel `rate_limits` untuk login 5 percobaan per menit per IP.
+- `migrations/0003_session_version.sql` sampai `0005_interactive.sql`: kolom `session_version`, tabel runtime bot (`bot_idempotency`, `mutes`), dan jadwal pesan.
+
+`npm run db:migrate:local` menjalankan `scripts/migrate-local.mjs`: menyelaraskan dua pelacak migrasi (`schema_migrations` untuk Worker, `d1_migrations` untuk Wrangler), lalu menerapkan berkas baru lewat `wrangler d1 migrations apply --local`. Berkas migrasi baru otomatis ikut tanpa mengubah skrip.
 
 Semua DDL memakai `IF NOT EXISTS` sehingga aman dijalankan ulang. Sumber kebenaran SQL tetap berkas di `migrations/`; Worker mengimpornya langsung sebagai teks sehingga tidak ada DDL yang diduplikasi ke TypeScript.
 

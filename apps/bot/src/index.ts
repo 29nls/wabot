@@ -26,6 +26,7 @@ import {
   SpamTracker
 } from './moderation';
 import { XpBuffer } from './xp-buffer';
+import { StatsCounter } from './stats-counter';
 import { ConfigCache } from './config-cache';
 import { syncGroupsOnce, debouncedSyncGroups } from './group-sync';
 import { renderTemplate } from './templates';
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
     }
   );
   const xpBuffer = new XpBuffer(50, 60_000);
+  const stats = new StatsCounter();
   const spamTrackers = new Map<string, SpamTracker>();
   const messageDedup = new MessageDedup();
   const messageQueue = new PerGroupMessageQueue();
@@ -206,6 +208,20 @@ async function main(): Promise<void> {
       log('flush XP gagal; data dikembalikan ke buffer');
     } finally {
       flushingXp = false;
+    }
+  }
+
+  /**
+   * Heartbeat dengan delta counter harian. Delta diambil dulu lalu dikembalikan
+   * bila kirim gagal, sehingga angka dashboard tidak pernah mundur.
+   */
+  async function beat(status?: 'pairing' | 'connected' | 'disconnected' | 'logged_out'): Promise<void> {
+    const delta = stats.drain();
+    try {
+      await api.heartbeat(status, undefined, delta ?? undefined);
+    } catch (error) {
+      if (delta) stats.restore(delta);
+      throw error;
     }
   }
 
@@ -410,6 +426,10 @@ async function main(): Promise<void> {
     if (!group || !group.is_active) return;
     const settings = group.settings;
 
+    // Semua pesan grup yang lolos dedup dan milik grup aktif dihitung, termasuk
+    // yang nanti dimoderasi; daily_stats mengukur lalu lintas, bukan pesan bersih.
+    stats.message();
+
     if (settings.anti_spam_enabled && sender && isMuted(group, sender)) {
       await sock.sendMessage(jid, { delete: msg.key }).catch(() => undefined);
       return;
@@ -526,6 +546,7 @@ async function main(): Promise<void> {
 
     const command = parseCommand(text, settings.prefix || '.');
     if (command) {
+      stats.command();
       await handleCommand(sock, msg, jid, command, group);
       return;
     }
@@ -595,7 +616,7 @@ async function main(): Promise<void> {
         withTimeout(sock.requestPairingCode(phone), 30_000, 'requestPairingCode timeout'),
       reportCode: (id, code) => {
         activePairRequestId = id;
-        void api.heartbeat('pairing').catch(() => undefined);
+        void beat('pairing').catch(() => undefined);
         return api.reportCode(id, code);
       },
       getStatus: (id) => api.getPairRequest(id),
@@ -616,7 +637,7 @@ async function main(): Promise<void> {
       // Heartbeat sesi hanya menjaga last_seen_at. Status dikirim lewat jalur
       // socket (connection open/close) supaya reconnect 405 tidak dilaporkan
       // 'connected' hanya karena creds.registered masih tersimpan.
-      void api.heartbeat().catch(() => log('heartbeat gagal'));
+      void beat();
     }, env.heartbeatMs);
     activeHeartbeat = heartbeat;
 
@@ -651,7 +672,7 @@ async function main(): Promise<void> {
           void api.reportConnected(requestId, me).catch(() => log('gagal melaporkan status connected'));
         }
 
-        void api.heartbeat('connected').catch(() => log('heartbeat gagal'));
+        void beat('connected').catch(() => log('heartbeat gagal'));
       }
 
       if (connection !== 'close') return;
@@ -678,7 +699,7 @@ async function main(): Promise<void> {
         if (requestId) {
           void api.reportFailed(requestId, 'logged_out').catch(() => undefined);
         }
-        void api.heartbeat('logged_out').catch(() => undefined);
+        void beat('logged_out').catch(() => undefined);
         void deleteAuthDir(env.authDir);
         log('sesi WhatsApp berakhir; kredensial lokal dihapus');
         return;
@@ -687,7 +708,7 @@ async function main(): Promise<void> {
       // Status jujur: socket tertutup, jangan biarkan dashboard mengira connected.
       // Saat pairing aktif, status 'pairing' sengaja dipertahankan.
       if (!activePairRequestId) {
-        void api.heartbeat('disconnected').catch(() => undefined);
+        void beat('disconnected').catch(() => undefined);
       }
 
       if (statusCode === DisconnectReason.restartRequired && !state.creds.registered) {
@@ -760,9 +781,9 @@ async function main(): Promise<void> {
   const livenessHeartbeat = setInterval(() => {
     if (activeHeartbeat) return; // heartbeat sesi aktif sudah menangani
     // Tanpa status: jangan menimpa status sesi yang dilaporkan jalur socket.
-    void api.heartbeat().catch(() => undefined);
+    void beat().catch(() => undefined);
   }, env.heartbeatMs);
-  void api.heartbeat().catch(() => undefined);
+  void beat().catch(() => undefined);
   void livenessHeartbeat;
 
   await connect();

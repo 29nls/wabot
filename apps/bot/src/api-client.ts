@@ -151,10 +151,15 @@ export function createBotApiClient(options: BotApiClientOptions) {
       });
     },
 
-    async heartbeat(status?: BotStatusValue['status'], appVersion?: string): Promise<unknown> {
+    async heartbeat(
+      status?: BotStatusValue['status'],
+      appVersion?: string,
+      stats?: { messages_in: number; commands_used: number }
+    ): Promise<unknown> {
       return request('/api/bot/heartbeat', {
         ...(status ? { status } : {}),
-        ...(appVersion ? { app_version: appVersion } : {})
+        ...(appVersion ? { app_version: appVersion } : {}),
+        ...(stats ? { stats } : {})
       });
     },
 

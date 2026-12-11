@@ -67,6 +67,21 @@ describe('createBotApiClient', () => {
     expect(body).toEqual({ status: 'pairing', app_version: '0.1.0' });
   });
 
+  it('menyertakan stats harian pada heartbeat bila ada', async () => {
+    let body: unknown = null;
+    const client = createBotApiClient({
+      baseUrl: 'https://wabot.example.com',
+      apiKey: 'kunci-uji-yang-cukup-panjang',
+      fetchImpl: (async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        body = JSON.parse(String(init?.body ?? '{}'));
+        return jsonResponse(200, { ok: true, data: { last_seen_at: 1 } });
+      }) as typeof fetch
+    });
+
+    await client.heartbeat(undefined, undefined, { messages_in: 4, commands_used: 1 });
+    expect(body).toEqual({ stats: { messages_in: 4, commands_used: 1 } });
+  });
+
   it('mengirim kode pairing ke endpoint yang benar', async () => {
     let url = '';
     let body: unknown = null;
