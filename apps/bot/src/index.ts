@@ -1,4 +1,4 @@
-import makeWASocket, { DisconnectReason, normalizeMessageContent, type WAMessage } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, normalizeMessageContent, type WAVersion, type WAMessage } from '@whiskeysockets/baileys';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import pino from 'pino';
@@ -158,6 +158,8 @@ async function main(): Promise<void> {
   let stopped = false;
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
+  // ponytail: cache versi WA terbaru per proses; fetch gagal = fallback default lib, reconnect berikutnya coba lagi
+  let cachedWAVersion: WAVersion | null = null;
   let stopScheduler: (() => void) | null = null;
   let stopPairingLoop: (() => void) | null = null;
   let activeHeartbeat: ReturnType<typeof setInterval> | null = null;
@@ -566,10 +568,18 @@ async function main(): Promise<void> {
     if (stopped) return;
 
     const { state, saveCreds } = await useAtomicAuthState(env.authDir);
+    if (!cachedWAVersion) {
+      try {
+        cachedWAVersion = (await fetchLatestBaileysVersion()).version;
+      } catch {
+        // ponytail: gagal fetch = pakai default lib sesi ini, reconnect berikutnya coba lagi
+      }
+    }
     const sock = makeWASocket({
       auth: state,
       printQRInTerminal: false,
-      logger: pino({ level: 'silent' })
+      logger: pino({ level: 'silent' }),
+      ...(cachedWAVersion ? { version: cachedWAVersion } : {})
     });
 
     activeSock = sock;
