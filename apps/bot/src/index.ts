@@ -570,9 +570,9 @@ async function main(): Promise<void> {
     const { state, saveCreds } = await useAtomicAuthState(env.authDir);
     if (!cachedWAVersion) {
       try {
-        cachedWAVersion = (await fetchLatestBaileysVersion()).version;
+        cachedWAVersion = (await withTimeout(fetchLatestBaileysVersion(), 5_000, 'fetchLatestBaileysVersion timeout')).version;
       } catch {
-        // ponytail: gagal fetch = pakai default lib sesi ini, reconnect berikutnya coba lagi
+        // ponytail: gagal/timeout fetch = pakai default lib sesi ini, reconnect berikut coba lagi
       }
     }
     const sock = makeWASocket({
