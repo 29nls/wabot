@@ -1,5 +1,8 @@
+/// <reference types="node" />
 import { describe, expect, it } from 'vitest';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { D1Database, Fetcher } from '@cloudflare/workers-types';
+import initSchema from '../../../migrations/0001_init.sql';
 import { signSession } from './auth';
 import { app, type Env } from './worker';
 
@@ -37,7 +40,7 @@ const SETTINGS = {
   message_log: 0
 };
 
-function fakeDb(options: { group?: typeof GROUP | null; settings?: typeof SETTINGS | null } = {}) {
+function fakeDb(options: { group?: typeof GROUP | null; settings?: typeof SETTINGS | null; sqlite?: DatabaseSync } = {}) {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
 
   const db = {
@@ -61,6 +64,13 @@ function fakeDb(options: { group?: typeof GROUP | null; settings?: typeof SETTIN
           return null as never;
         },
         async run() {
+          if (options.sqlite) {
+            const bindings = Object.fromEntries(
+              call.params.map((value, index) => [`?${index + 1}`, value as SQLInputValue])
+            );
+            const result = options.sqlite.prepare(sql).run(bindings);
+            return { success: true, meta: { changes: Number(result.changes) } } as never;
+          }
           return { success: true } as never;
         },
         async all() {
@@ -235,6 +245,56 @@ describe('API grup', () => {
     expect(fake.calls.filter((call) => call.sql.includes('INSERT INTO groups'))).toHaveLength(0);
     expect(fake.calls.filter((call) => call.sql.includes('INSERT OR IGNORE INTO group_settings'))).toHaveLength(0);
     expect(fake.calls.filter((call) => call.sql.includes('UPDATE groups SET is_active = 0'))).toHaveLength(0);
+  });
+
+  it.each([
+    { count: 0, complete: true },
+    { count: 1, complete: true },
+    { count: 2, complete: true },
+    { count: 500, complete: true },
+    { count: 1, complete: false }
+  ])('sync $count grup dengan complete=$complete menjaga grup terlihat dan scope bot', async ({ count, complete }) => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      sqlite.exec(initSchema);
+      sqlite.exec(`
+        INSERT INTO bots (id, created_at, updated_at) VALUES ('bot_2', 1, 1);
+        INSERT INTO groups (jid, bot_id, name, joined_at)
+        VALUES ('left@g.us', 'bot_1', 'Grup Lama', 1),
+               ('other@g.us', 'bot_2', 'Bot Lain', 1);
+      `);
+      const groups = Array.from({ length: count }, (_, index) => ({
+        jid: `120363000000${index}@g.us`,
+        name: `Grup ${index}`,
+        member_count: 3
+      }));
+      const response = await app.request(
+        '/api/bot/groups/sync',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer bot-key-uji-yang-panjang',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ groups, complete })
+        },
+        makeEnv(fakeDb({ sqlite }).db)
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        data: { synced: count, deactivated: complete ? 1 : 0 }
+      });
+      expect(sqlite.prepare('SELECT is_active FROM groups WHERE jid = ?').get('left@g.us'))
+        .toMatchObject({ is_active: complete ? 0 : 1 });
+      expect(sqlite.prepare('SELECT is_active FROM groups WHERE jid = ?').get('other@g.us'))
+        .toMatchObject({ is_active: 1 });
+      expect(sqlite.prepare("SELECT jid FROM groups WHERE bot_id = 'bot_1' AND jid != 'left@g.us' AND is_active = 1 ORDER BY jid").all())
+        .toEqual(groups.map(({ jid }) => jid).sort().map((jid) => ({ jid })));
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('sync grup yang sah meng-upsert semua grup dan tetap menjalankan deaktivasi complete', async () => {

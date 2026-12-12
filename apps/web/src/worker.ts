@@ -2479,15 +2479,11 @@ app.post('/api/bot/groups/sync', async (c) => {
 
   let deactivated = 0;
   if (complete) {
-    const placeholders = seen.length > 0 ? seen.map((_, i) => `?${i + 2}`).join(',') : "''";
-    const sql =
-      seen.length > 0
-        ? `UPDATE groups SET is_active = 0, last_synced_at = ?1 WHERE bot_id = ?2 AND jid NOT IN (${placeholders})`
-        : `UPDATE groups SET is_active = 0, last_synced_at = ?1 WHERE bot_id = ?2`;
-    const stmt = c.env.DB.prepare(sql);
-    const bound = seen.length > 0 ? stmt.bind(now, id, ...seen) : stmt.bind(now, id);
-    const result = await bound.run();
-    deactivated = (result as { meta?: { changes?: number } }).meta?.changes ?? 0;
+    const result = await c.env.DB.prepare(
+      `UPDATE groups SET is_active = 0, last_synced_at = ?1
+       WHERE bot_id = ?2 AND jid NOT IN (SELECT value FROM json_each(?3))`
+    ).bind(now, id, JSON.stringify(seen)).run();
+    deactivated = result.meta?.changes ?? 0;
   }
 
   return ok(c, { synced: seen.length, deactivated });

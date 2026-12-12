@@ -230,19 +230,23 @@ async function main(): Promise<void> {
   const xpTimer = setInterval(() => void flushXp(), 60_000);
   void xpTimer;
 
+  let fetchingGroups = false;
+
   async function syncGroups(sock: ReturnType<typeof makeWASocket>): Promise<void> {
+    if (fetchingGroups) return;
     try {
-      const all = await sock.groupFetchAllParticipating();
+      fetchingGroups = true;
+      const all = await sock.groupFetchAllParticipating().finally(() => {
+        fetchingGroups = false;
+      });
       const groups = Object.values(all).map((group) => ({
         jid: group.id,
         name: group.subject,
         member_count: group.participants?.length ?? 0,
         owner_jid: group.owner ?? null
       }));
-      if (groups.length > 0) {
-        await syncGroupsOnce((list, complete) => api.syncGroups(list, complete), groups, true);
-        log(`sinkronisasi ${groups.length} grup selesai`);
-      }
+      await syncGroupsOnce((list, complete) => api.syncGroups(list, complete), groups, true);
+      log(`sinkronisasi ${groups.length} grup selesai`);
     } catch {
       log('sinkronisasi grup gagal');
     }
@@ -615,7 +619,9 @@ async function main(): Promise<void> {
     });
 
     sock.ev.on('groups.upsert', () => debouncedGroupSync?.schedule());
-    sock.ev.on('groups.update', () => debouncedGroupSync?.schedule());
+    sock.ev.on('groups.update', () => {
+      if (!fetchingGroups) debouncedGroupSync?.schedule();
+    });
     sock.ev.on('group-participants.update', (event) => {
       void runGuarded('handleParticipants', () => handleParticipants(sock, event), log);
     });
