@@ -702,16 +702,25 @@ async function main(): Promise<void> {
       )?.output?.statusCode;
 
       if (statusCode === DisconnectReason.loggedOut) {
-        stopped = true;
         const requestId = activePairRequestId;
         activePairRequestId = null;
+        socketOpened = false;
+        stopPairingLoop?.();
+        stopPairingLoop = null;
+        clearInterval(heartbeat);
+        if (activeHeartbeat === heartbeat) activeHeartbeat = null;
 
         if (requestId) {
           void api.reportFailed(requestId, 'logged_out').catch(() => undefined);
         }
         void beat('logged_out').catch(() => undefined);
-        void deleteAuthDir(env.authDir);
-        log('sesi WhatsApp berakhir; kredensial lokal dihapus');
+        void (async () => {
+          await deleteAuthDir(env.authDir).catch(() => undefined);
+          log('sesi WhatsApp berakhir; kredensial lokal dihapus; reconnect untuk pairing baru');
+          setTimeout(() => {
+            void connect().catch(() => log('reconnect gagal'));
+          }, 2_000);
+        })();
         return;
       }
 
