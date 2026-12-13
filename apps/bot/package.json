@@ -9,7 +9,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "^7.2.1",
     "pino": "^10.4.0",
     "sharp": "^0.35.5"
   },
