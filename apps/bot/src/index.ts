@@ -156,6 +156,8 @@ async function main(): Promise<void> {
   let reconnectAttempt = 0;
   let staleCloseCount = 0;
   let stopped = false;
+  let connecting = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let activePairRequestId: string | null = null;
   let activeSock: ReturnType<typeof makeWASocket> | null = null;
   // ponytail: cache versi WA terbaru per proses; fetch gagal = fallback default lib, reconnect berikutnya coba lagi
@@ -568,7 +570,32 @@ async function main(): Promise<void> {
     }
   }
 
+  function scheduleReconnect(delayMs: number): void {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      void connect().catch(() => log('reconnect gagal'));
+    }, delayMs);
+  }
+
+  // Single-flight: close beruntun (badai 428/408) tidak boleh membuat dua
+  // socket hidup bersamaan; socket ganda yang ditinggalkan adalah sumber
+  // retensi memori antar-reconnect.
   async function connect(): Promise<void> {
+    if (stopped || connecting) return;
+    if (reconnectTimer !== undefined) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    }
+    connecting = true;
+    try {
+      await connectOnce();
+    } finally {
+      connecting = false;
+    }
+  }
+
+  async function connectOnce(): Promise<void> {
     if (stopped) return;
 
     const { state, saveCreds } = await useAtomicAuthState(env.authDir);
@@ -653,7 +680,7 @@ async function main(): Promise<void> {
       // Heartbeat sesi hanya menjaga last_seen_at. Status dikirim lewat jalur
       // socket (connection open/close) supaya reconnect 405 tidak dilaporkan
       // 'connected' hanya karena creds.registered masih tersimpan.
-      void beat();
+      void beat().catch(() => log('heartbeat gagal'));
     }, env.heartbeatMs);
     activeHeartbeat = heartbeat;
 
@@ -679,6 +706,9 @@ async function main(): Promise<void> {
 
         // Sinkronkan daftar grup ke D1 sekali per sesi; tanpa ini grup baru
         // tidak pernah muncul di /api/bot/config dan semua fitur per-grup mati.
+        // Debouncer sesi sebelumnya dibatalkan agar timer sinkronnya tidak
+        // menembak lewat socket mati sesudah reconnect.
+        debouncedGroupSync?.cancel();
         debouncedGroupSync = debouncedSyncGroups(() => void syncGroups(sock), 1_000);
         void syncGroups(sock);
 
@@ -703,6 +733,11 @@ async function main(): Promise<void> {
       // reconnect, dan ronde lama tidak menggantung tanpa pemilik.
       cancelAllGameSessions();
 
+      // Teardown eksplisit: Baileys end() idempoten (guard internal
+      // `destroying`), aman dipanggil dari handler close-nya sendiri;
+      // memastikan timer/listener socket lama tidak tertinggal antar-reconnect.
+      void sock.end(undefined).catch(() => undefined);
+
       const statusCode = (
         lastDisconnect?.error as { output?: { statusCode?: number } } | undefined
       )?.output?.statusCode;
@@ -723,9 +758,7 @@ async function main(): Promise<void> {
         void (async () => {
           await deleteAuthDir(env.authDir).catch(() => undefined);
           log('sesi WhatsApp berakhir; kredensial lokal dihapus; reconnect untuk pairing baru');
-          setTimeout(() => {
-            void connect().catch(() => log('reconnect gagal'));
-          }, 2_000);
+          scheduleReconnect(2_000);
         })();
         return;
       }
@@ -765,9 +798,7 @@ async function main(): Promise<void> {
       const delay = backoffDelay(reconnectAttempt);
       reconnectAttempt += 1;
       log(`socket tertutup (kode ${statusCode ?? 'tidak diketahui'}); reconnect dalam ${delay} ms`);
-      setTimeout(() => {
-        void connect().catch(() => log('reconnect gagal'));
-      }, delay);
+      scheduleReconnect(delay);
     });
   }
 
